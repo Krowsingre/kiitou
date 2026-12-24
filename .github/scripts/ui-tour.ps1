@@ -224,7 +224,7 @@ foreach ($view in $views) {
 }
 
 Write-Host "== Restore Settings dialog"
-Invoke-Button $p "RestoreSettingsLink"
+(Find-ById $p "RestoreSettingsLink").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Start-Sleep -Milliseconds 1200
 Assert-Alive $p "opening Restore Settings"
 Save-Shot $p "restore-settings"
