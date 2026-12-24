@@ -142,6 +142,27 @@ public partial class App : Application
         }
     }
 
+    /// <summary>Starts Kiitou afresh, for example after its settings were restored.</summary>
+    public static void Restart()
+    {
+        string? self = Environment.ProcessPath;
+        // Free the one-copy lock first, or the new copy would only bring this one forward.
+        _instance?.Dispose();
+        _instance = null;
+        if (!string.IsNullOrEmpty(self))
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(self) { UseShellExecute = false })?.Dispose();
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                MessageBox.Show("Kiitou could not restart itself. Please open it again.", "Kiitou", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        Current.Shutdown();
+    }
+
     /// <summary>
     /// If Kiitou's mappings are still in the hosts file, asks whether to remove them before Kiitou
     /// is uninstalled. Never stops the uninstall: every outcome returns 0.

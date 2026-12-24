@@ -218,6 +218,38 @@ public partial class MainWindow
         }
     }
 
+    // ---- Restoring saved settings -------------------------------------------------------
+
+    /// <summary>Set once settings have been restored, so closing does not save the old settings over them.</summary>
+    private bool _settingsReplaced;
+
+    private void RestoreSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            Info("Please wait for the current operation to finish, or cancel it.");
+            return;
+        }
+        var dialog = new RestoreSettingsDialog(_s.Store.ListSafetyCopies()) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Chosen is not { } copy) return;
+        string when = copy.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture);
+        if (!Confirm($"Go back to the settings saved on {when}?\n\n{copy.Description}\n\n" +
+                     "Your current settings are saved first, so this can be undone. Kiitou restarts to use them. " +
+                     "The Windows hosts file is not changed."))
+            return;
+        try
+        {
+            _s.Store.RestoreSafetyCopy(copy);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            Warn("Those settings could not be restored. Nothing was changed.\n\n" + ex.Message);
+            return;
+        }
+        _settingsReplaced = true;
+        App.Restart();
+    }
+
     // ---- Window position ------------------------------------------------------------------
 
     /// <summary>Puts the window where it was last time, if that place is still on a screen.</summary>
@@ -235,6 +267,7 @@ public partial class MainWindow
 
     private void SaveWindowPosition()
     {
+        if (_settingsReplaced) return;
         if (WindowState != WindowState.Normal || double.IsNaN(Left) || double.IsNaN(Top)) return;
         try
         {

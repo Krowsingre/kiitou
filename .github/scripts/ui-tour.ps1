@@ -223,6 +223,16 @@ foreach ($view in $views) {
     Write-Host "  $($view.Name) ok"
 }
 
+Write-Host "== Restore Settings dialog"
+Invoke-Button $p "RestoreSettingsLink"
+Start-Sleep -Milliseconds 1200
+Assert-Alive $p "opening Restore Settings"
+Save-Shot $p "restore-settings"
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+Start-Sleep -Milliseconds 600
+Write-Host "  opened and closed"
+
 Write-Host "== Default menu order"
 $navNames = @("NavHome", "NavWebsites", "NavDiscovery", "NavProfiles", "NavNetwork", "NavHosts", "NavSettings")
 function Get-NavOrder($process) {

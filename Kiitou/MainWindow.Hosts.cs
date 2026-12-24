@@ -203,7 +203,7 @@ public partial class MainWindow
         for (int slot = 0; slot < ReputationSettings.KeySlotCount; slot++) RefreshSlot(slot);
         RefreshCustomDns();
 
-        StoragePath.Text = "Settings and backups: " + _paths.DataDirectory;
+        StoragePath.Text = "Saved in " + _paths.DataDirectory;
         StoragePath.ToolTip = _paths.DataDirectory;
 
         AboutVersion.Text = "Kiitou " + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "");

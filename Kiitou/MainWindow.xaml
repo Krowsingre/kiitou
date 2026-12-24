@@ -768,7 +768,9 @@
                                                 Margin="12,0,0,0" FontSize="11.5" Click="Uninstall_Click"/>
                                         <Button x:Name="OpenDataFolder" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Content="Open Folder"
                                                 Margin="12,0,0,0" FontSize="11.5" Click="OpenDataFolder_Click"/>
-                                        <TextBlock x:Name="StoragePath" Foreground="{DynamicResource Muted}" FontSize="11.5"
+                                        <Button x:Name="RestoreSettingsLink" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Content="Restore Settings…"
+                                                Margin="12,0,0,0" FontSize="11.5" Click="RestoreSettings_Click"/>
+                                        <TextBlock x:Name="StoragePath" Foreground="{DynamicResource Muted}" FontSize="11.5" MinWidth="40"
                                                    TextTrimming="CharacterEllipsis"/>
                                     </DockPanel>
                                 </StackPanel>

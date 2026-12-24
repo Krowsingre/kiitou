@@ -11,7 +11,12 @@ public sealed class ConfigurationStore
 {
     private const string ConfigFileName = "config.json";
     public const string SafetyCopyFolder = "config-backups";
+    /// <summary>Copies kept from before updates and format conversions.</summary>
     public const int SafetyCopiesKept = 10;
+    /// <summary>Copies kept from before deleting, importing and restoring.</summary>
+    public const int ActionCopiesKept = 20;
+    /// <summary>The reason used for copies taken before something that removes or replaces data.</summary>
+    public const string ActionReason = "action";
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -74,43 +79,123 @@ public sealed class ConfigurationStore
     /// keeping the newest <see cref="SafetyCopiesKept"/> copies. Returns the copy's path, or null if
     /// there is no settings file yet.
     /// </summary>
-    public string? CreateSafetyCopy(string reason)
+    public string? CreateSafetyCopy(string reason, string? description = null)
     {
         if (!File.Exists(ConfigFilePath)) return null;
-        string folder = Path.Combine(Paths.DataDirectory, SafetyCopyFolder);
+        string folder = SafetyFolder;
         Directory.CreateDirectory(folder);
         string safeReason = new string(reason.Where(c => char.IsLetterOrDigit(c) || c is '.' or '-').ToArray());
-        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
-        string copy = Path.Combine(folder, $"config-{stamp}-{safeReason}.json");
-        File.Copy(ConfigFilePath, copy, overwrite: true);
-
-        foreach (string old in Directory.GetFiles(folder, "config-*.json")
-                     .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).Skip(SafetyCopiesKept))
+        DateTime now = DateTime.UtcNow;
+        string copy;
+        do
         {
-            try { File.Delete(old); }
+            string stamp = now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+            copy = Path.Combine(folder, $"config-{stamp}-{safeReason}.json");
+            now = now.AddMilliseconds(1);
+        } while (File.Exists(copy));
+        File.Copy(ConfigFilePath, copy);
+        if (!string.IsNullOrWhiteSpace(description)) File.WriteAllText(copy + ".txt", description.Trim());
+
+        // Each kind of copy is kept separately, so frequent deletions never push out the copies from before updates.
+        bool isAction = IsActionCopy(Path.GetFileName(copy));
+        int keep = isAction ? ActionCopiesKept : SafetyCopiesKept;
+        foreach (string old in Directory.GetFiles(folder, "config-*.json")
+                     .Where(f => IsActionCopy(Path.GetFileName(f)) == isAction)
+                     .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).Skip(keep))
+        {
+            try
+            {
+                File.Delete(old);
+                if (File.Exists(old + ".txt")) File.Delete(old + ".txt");
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         return copy;
     }
 
+    private string SafetyFolder => Path.Combine(Paths.DataDirectory, SafetyCopyFolder);
+
+    private static bool IsActionCopy(string fileName) =>
+        fileName.EndsWith($"-{ActionReason}.json", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith("-restore.json", StringComparison.OrdinalIgnoreCase);
+
     public IReadOnlyList<string> SafetyCopies =>
-        Directory.Exists(Path.Combine(Paths.DataDirectory, SafetyCopyFolder))
-            ? Directory.GetFiles(Path.Combine(Paths.DataDirectory, SafetyCopyFolder), "config-*.json")
-                .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).ToList()
+        Directory.Exists(SafetyFolder)
+            ? Directory.GetFiles(SafetyFolder, "config-*.json").OrderByDescending(Path.GetFileName, StringComparer.Ordinal).ToList()
             : [];
 
-    public void Save(AppConfiguration config)
+    /// <summary>Every safety copy, newest first, with when and why it was made.</summary>
+    public IReadOnlyList<SafetyCopy> ListSafetyCopies()
     {
-        Validate(config);
-        Directory.CreateDirectory(Paths.DataDirectory);
-        var temp = Path.Combine(Paths.DataDirectory, $".kiitou-{Guid.NewGuid():N}.tmp");
+        var copies = new List<SafetyCopy>();
+        foreach (string path in SafetyCopies)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            // config-yyyyMMdd-HHmmss-fff-reason
+            string[] parts = name.Split('-', 5);
+            if (parts.Length < 5 ||
+                !DateTime.TryParseExact($"{parts[1]}-{parts[2]}-{parts[3]}", "yyyyMMdd-HHmmss-fff",
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime created))
+                continue;
+            string reason = parts[4];
+            string description;
+            try
+            {
+                description = File.Exists(path + ".txt") ? File.ReadAllText(path + ".txt").Trim() : "";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                description = "";
+            }
+            if (description.Length == 0) description = DescribeReason(reason);
+            copies.Add(new SafetyCopy(path, created, description));
+        }
+        return copies;
+    }
+
+    private static string DescribeReason(string reason)
+    {
+        if (reason.StartsWith("before-", StringComparison.OrdinalIgnoreCase) && reason.Length > 7)
+            return "Before updating to Kiitou " + reason[7..];
+        if (reason.StartsWith("schema", StringComparison.OrdinalIgnoreCase))
+            return "Before converting settings from an older version of Kiitou";
+        if (reason.Equals("restore", StringComparison.OrdinalIgnoreCase)) return "Before restoring a saved copy";
+        return "Before a change to the settings";
+    }
+
+    /// <summary>
+    /// Replaces the settings with a safety copy. The copy is checked first; the current settings
+    /// are saved as a safety copy of their own, so a restore can itself be undone. Kiitou must be
+    /// restarted afterwards to use the restored settings.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The copy is outside the safety folder or cannot be used.</exception>
+    public void RestoreSafetyCopy(SafetyCopy copy)
+    {
+        string full = Path.GetFullPath(copy.Path);
+        string root = Path.GetFullPath(SafetyFolder) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+            throw new InvalidDataException("That copy is not one of Kiitou's saved copies.");
+
+        // Check that the copy loads, converting it if it is from an older version, without touching the settings.
+        string scratch = Path.Combine(Path.GetTempPath(), "kiitou-restore-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
         try
         {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(stream, config, JsonOptions);
-                stream.Flush(true);
-            }
+            File.Copy(full, Path.Combine(scratch, ConfigFileName));
+            new ConfigurationStore(new StoragePaths(scratch, scratch, false)).Load();
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        string when = copy.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
+        CreateSafetyCopy("restore", $"Before restoring the copy from {when}");
+        string temp = Path.Combine(Paths.DataDirectory, $".kiitou-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.Copy(full, temp);
             File.Move(temp, ConfigFilePath, overwrite: true);
         }
         finally
@@ -233,3 +318,6 @@ public sealed class ConfigurationStore
         return ids.Any(id => !seen.Add(id));
     }
 }
+
+/// <summary>A saved copy of the settings: where it is, when it was made, and why.</summary>
+public sealed record SafetyCopy(string Path, DateTime CreatedUtc, string Description);
