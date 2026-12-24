@@ -16,6 +16,9 @@ $tag = "v$version"
 $setupName = "Kiitou-Setup-$version.exe"
 $setup = Join-Path "out-installer" $setupName
 if (-not (Test-Path $setup)) { throw "$setup was not built" }
+# The standalone Kiitou.exe, for copies that were not installed; they replace themselves with it.
+$portableName = "Kiitou-$version.exe"
+Copy-Item "out/Kiitou.exe" $portableName -Force
 
 $assets = @()
 $json = gh release view $tag --json assets 2>$null
@@ -27,7 +30,7 @@ if ($exists -and ($assets -contains "latest.json")) {
     exit 0
 }
 
-$files = @($setup)
+$files = @($setup, $portableName)
 if ($env:SIGNING_KEY) {
     $key = [System.Security.Cryptography.ECDsa]::Create()
     $key.ImportFromPem($env:SIGNING_KEY)
@@ -40,20 +43,27 @@ if ($env:SIGNING_KEY) {
         throw "The KIITOU_UPDATE_SIGNING_KEY secret does not match the public key built into Kiitou (UpdateService.PublicKeyPem)."
     }
 
-    $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $setup))
-    $signature = $key.SignData($bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
-    if (-not $key.VerifyData($bytes, $signature, [System.Security.Cryptography.HashAlgorithmName]::SHA256)) {
-        throw "The signature just made does not verify"
+    function Sign-File([string]$file) {
+        $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $file))
+        $made = $key.SignData($bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        if (-not $key.VerifyData($bytes, $made, [System.Security.Cryptography.HashAlgorithmName]::SHA256)) {
+            throw "The signature just made for $file does not verify"
+        }
+        return [Convert]::ToBase64String($made)
     }
+    $signature = Sign-File $setup
+    $portableSignature = Sign-File $portableName
     [ordered]@{
         version = $version
         notes = "Kiitou $version"
         pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         url = "https://github.com/Krowsingre/kiitou/releases/download/$tag/$setupName"
-        signature = [Convert]::ToBase64String($signature)
+        signature = $signature
+        portable_url = "https://github.com/Krowsingre/kiitou/releases/download/$tag/$portableName"
+        portable_signature = $portableSignature
     } | ConvertTo-Json | Set-Content latest.json -Encoding utf8NoBOM
     $files += "latest.json"
-    Write-Host "Signed $setupName with the update key."
+    Write-Host "Signed $setupName and $portableName with the update key."
 } else {
     Write-Warning "The KIITOU_UPDATE_SIGNING_KEY secret is not set. $tag is published without update information, so installed copies will not be offered it."
 }
@@ -64,6 +74,7 @@ if ($exists) {
     gh release upload $tag @files --clobber
 } else {
     $notes = "Kiitou $version.`n`nDownload **$setupName** and run it. It installs Kiitou for your Windows account only, so it does not need administrator rights. " +
+             "To use Kiitou without installing it, download **$portableName** instead; it updates itself in place. " +
              "Windows SmartScreen may warn that the publisher is unknown, because the setup program is not code-signed.`n`n" +
              "Copies of Kiitou that are already installed are offered this version in Settings > Updates."
     gh release create $tag @files --target $Commit --title "Kiitou $version" --notes $notes --latest

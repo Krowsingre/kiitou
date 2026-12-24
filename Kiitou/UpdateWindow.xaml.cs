@@ -27,6 +27,10 @@ public sealed class UpdateRequest
     public double Top { get; set; } = double.NaN;
     public string ThemeColor { get; set; } = "purple";
     public string ThemeMode { get; set; } = "auto";
+    /// <summary>True for a Kiitou.exe that was not installed: the file itself is replaced instead of running setup.</summary>
+    public bool Portable { get; set; }
+    /// <summary>The Kiitou that started the update, waited for so its file is free. 0 when there is none.</summary>
+    public int OldProcessId { get; set; }
 }
 
 /// <summary>
@@ -128,31 +132,41 @@ public partial class UpdateWindow : Window
 
     private async Task RunAsync()
     {
-        string setup;
+        string downloaded;
         var updates = new UpdateService(Version.Parse(_request.FromVersion), downloadFolder: _request.DownloadFolder);
         try
         {
             if (!string.IsNullOrEmpty(_request.SetupPath))
             {
-                ShowProgress("Checking the update…", null);
-                setup = _request.SetupPath;
-                await Task.Run(() => updates.VerifyFile(setup, _request.Signature));
+                ShowProgress("Checking the update\u2026", null);
+                downloaded = _request.SetupPath;
+                await Task.Run(() => updates.VerifyFile(downloaded, _request.Signature));
             }
             else
             {
-                ShowProgress("Downloading… 0%", 0);
-                var info = new UpdateInfo(updates.Current, Version.Parse(_request.ToVersion), null, _request.Url, _request.Signature);
-                var progress = new Progress<double>(share => ShowProgress($"Downloading… {share:P0}", share));
-                setup = await updates.DownloadAsync(info, progress, CancellationToken.None);
+                ShowProgress("Downloading\u2026 0%", 0);
+                var info = _request.Portable
+                    ? new UpdateInfo(updates.Current, Version.Parse(_request.ToVersion), null, null, null, _request.Url, _request.Signature)
+                    : new UpdateInfo(updates.Current, Version.Parse(_request.ToVersion), null, _request.Url, _request.Signature);
+                var progress = new Progress<double>(share => ShowProgress($"Downloading\u2026 {share:P0}", share));
+                downloaded = await updates.DownloadAsync(info, progress, CancellationToken.None, _request.Portable);
             }
 
             _installing = true;
-            ShowProgress("Installing…", null);
-            string log = Path.Combine(_request.DownloadFolder, "install.log");
-            int exitCode = await UpdateService.RunInstallerAsync(setup, log, TimeSpan.FromMinutes(5));
+            ShowProgress("Installing\u2026", null);
+            await WaitForOldKiitouAsync();
+            if (_request.Portable)
+            {
+                await Task.Run(() => UpdateService.ReplaceExecutable(_request.TargetExe, downloaded));
+            }
+            else
+            {
+                string log = Path.Combine(_request.DownloadFolder, "install.log");
+                int exitCode = await UpdateService.RunInstallerAsync(downloaded, log, TimeSpan.FromMinutes(5));
+                if (exitCode != 0 || UpdateService.LogHasErrors(log))
+                    throw new UpdateException($"The update could not be installed. Kiitou {_request.FromVersion} is unchanged.");
+            }
             _installing = false;
-            if (exitCode != 0 || UpdateService.LogHasErrors(log))
-                throw new UpdateException($"The update could not be installed. Kiitou {_request.FromVersion} is unchanged.");
         }
         catch (UpdateException ex)
         {
@@ -161,9 +175,25 @@ public partial class UpdateWindow : Window
             return;
         }
 
-        ShowProgress("Starting Kiitou…", null);
+        ShowProgress("Starting Kiitou\u2026", null);
         if (await StartKiitouAsync()) Close();
-        else ShowError("Kiitou was updated, but it could not be started. Start it from the Start menu.");
+        else ShowError("Kiitou was updated, but it could not be started. Start it again yourself.");
+    }
+
+    /// <summary>Waits (up to 30 seconds) for the Kiitou that started the update to close, so its file is free.</summary>
+    private async Task WaitForOldKiitouAsync()
+    {
+        if (_request.OldProcessId <= 0) return;
+        try
+        {
+            using Process old = Process.GetProcessById(_request.OldProcessId);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await old.WaitForExitAsync(limit.Token);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OperationCanceledException or Win32Exception)
+        {
+            // Already gone, or still closing; replacing the file reports it if it is still in use.
+        }
     }
 
     /// <summary>Starts the installed Kiitou and waits for its window, so there is no gap between the two.</summary>

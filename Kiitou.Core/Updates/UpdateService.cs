@@ -8,8 +8,13 @@ namespace Kiitou.Updates;
 public sealed class UpdateException(string message) : Exception(message);
 
 /// <summary>The result of asking whether a newer version exists.</summary>
-public sealed record UpdateInfo(Version Current, Version? Available, string? Notes, string? Url, string? Signature)
+public sealed record UpdateInfo(
+    Version Current, Version? Available, string? Notes, string? Url, string? Signature,
+    string? PortableUrl = null, string? PortableSignature = null)
 {
+    /// <summary>True when the release also carries a signed standalone Kiitou.exe, for copies that are not installed.</summary>
+    public bool HasPortable => !string.IsNullOrEmpty(PortableUrl) && !string.IsNullOrEmpty(PortableSignature);
+
     public bool IsAvailable => Available is not null;
 }
 
@@ -133,7 +138,8 @@ public sealed class UpdateService
                 throw new UpdateException("The update information from GitHub could not be read.");
             remote = Normalize(remote);
             return remote > _current
-                ? new UpdateInfo(_current, remote, Text(root, "notes"), Text(root, "url"), Text(root, "signature"))
+                ? new UpdateInfo(_current, remote, Text(root, "notes"), Text(root, "url"), Text(root, "signature"),
+                    Text(root, "portable_url"), Text(root, "portable_signature"))
                 : new UpdateInfo(_current, null, null, null, null);
         }
         catch (JsonException)
@@ -147,18 +153,23 @@ public sealed class UpdateService
     /// Returns the path of the verified file.
     /// </summary>
     /// <exception cref="UpdateException">The download failed or the file is not correctly signed.</exception>
-    public async Task<string> DownloadAsync(UpdateInfo update, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <param name="portable">Download the standalone Kiitou.exe instead of the setup program.</param>
+    public async Task<string> DownloadAsync(UpdateInfo update, IProgress<double>? progress, CancellationToken cancellationToken, bool portable = false)
     {
-        if (!update.IsAvailable || string.IsNullOrEmpty(update.Url))
-            throw new UpdateException("There is no update to install.");
-        if (!update.Url.StartsWith(DownloadPrefix, StringComparison.Ordinal) ||
-            !update.Url.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || update.Url.Contains(".."))
+        string? url = portable ? update.PortableUrl : update.Url;
+        string? signatureText = portable ? update.PortableSignature : update.Signature;
+        if (!update.IsAvailable || string.IsNullOrEmpty(url))
+            throw new UpdateException(portable
+                ? "This update has no standalone copy of Kiitou. Download it from the releases page instead."
+                : "There is no update to install.");
+        if (!url.StartsWith(DownloadPrefix, StringComparison.Ordinal) ||
+            !url.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || url.Contains(".."))
             throw new UpdateException("The update does not come from Kiitou's own releases, so it was not downloaded.");
 
         byte[] signature;
         try
         {
-            signature = Convert.FromBase64String(update.Signature ?? "");
+            signature = Convert.FromBase64String(signatureText ?? "");
         }
         catch (FormatException)
         {
@@ -168,12 +179,12 @@ public sealed class UpdateService
             throw new UpdateException("The update is not signed, so it was not downloaded.");
 
         Directory.CreateDirectory(_downloadFolder);
-        string path = Path.Combine(_downloadFolder, $"Kiitou-Setup-{update.Available}.exe");
+        string path = Path.Combine(_downloadFolder, portable ? $"Kiitou-{update.Available}.exe" : $"Kiitou-Setup-{update.Available}.exe");
         try
         {
             using HttpClient client = CreateClient(TimeSpan.FromMinutes(30));
             using HttpResponseMessage response = await client
-                .GetAsync(update.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new UpdateException($"The update could not be downloaded (GitHub answered {(int)response.StatusCode}).");
             long? total = response.Content.Headers.ContentLength;
@@ -243,6 +254,66 @@ public sealed class UpdateService
             }
             return process.ExitCode;
         }
+    }
+
+    /// <summary>True when this Kiitou was installed by its setup program (which leaves its uninstaller beside it).</summary>
+    public static bool IsInstalled(string exePath) =>
+        File.Exists(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(exePath)) ?? "", "unins000.exe"));
+
+    /// <summary>True when the folder holding <paramref name="exePath"/> can be written to, so the file can be replaced.</summary>
+    public static bool CanReplace(string exePath)
+    {
+        string folder = Path.GetDirectoryName(Path.GetFullPath(exePath)) ?? "";
+        try
+        {
+            string probe = Path.Combine(folder, $".kiitou-write-test-{Guid.NewGuid():N}");
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            File.Delete(probe);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Replaces a standalone Kiitou.exe with a verified new copy. The old file is renamed aside
+    /// first and put back if anything fails; the renamed file is removed on the next start.
+    /// </summary>
+    public static void ReplaceExecutable(string targetExe, string verifiedNewExe)
+    {
+        string old = targetExe + ".old";
+        try
+        {
+            if (File.Exists(old)) File.Delete(old);
+            File.Move(targetExe, old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new UpdateException("Kiitou could not replace its program file: " + ex.Message);
+        }
+        try
+        {
+            File.Copy(verifiedNewExe, targetExe);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Move(old, targetExe, overwrite: true); }
+            catch (Exception restore) when (restore is IOException or UnauthorizedAccessException) { }
+            throw new UpdateException("Kiitou could not replace its program file, so it was left as it was: " + ex.Message);
+        }
+    }
+
+    /// <summary>Removes the previous program file left beside a standalone Kiitou.exe by an update.</summary>
+    public static void RemovePreviousExecutable(string exePath)
+    {
+        try
+        {
+            string old = exePath + ".old";
+            if (File.Exists(old)) File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>True when an installer log records an internal or script error.</summary>
