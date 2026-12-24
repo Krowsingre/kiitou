@@ -80,9 +80,13 @@ public partial class MainWindow : Window
 
     private (string Text, string Glyph, Brush Brush) Display(AddressAssessment? assessment)
     {
-        string stale = LegitimacyAssessor.IsStale(assessment, DateTime.UtcNow) ? " (stale)" : "";
         VerificationStatus status = assessment?.Status ?? VerificationStatus.NotTested;
-        string text = LegitimacyAssessor.StatusText(status) + stale;
+        string text = LegitimacyAssessor.StatusText(status);
+        if (assessment is not null && status != VerificationStatus.NotTested)
+        {
+            if (assessment.ThroughProxy) text += " (proxy)";
+            if (LegitimacyAssessor.IsStale(assessment, DateTime.UtcNow)) text += " (retest)";
+        }
         return status switch
         {
             VerificationStatus.ConnectionVerified => (text, "", B("Success")),
@@ -91,6 +95,15 @@ public partial class MainWindow : Window
             _ => (text, "", B("Muted"))
         };
     }
+
+    /// <summary>A whole website's status on Home, from all of its assigned addresses.</summary>
+    private (string Text, string Glyph, Brush Brush) Display(WebsiteSummary summary) => summary.Tone switch
+    {
+        StatusTone.Success => (summary.Text, "", B("Success")),
+        StatusTone.Warning => (summary.Text, "", B("Warning")),
+        StatusTone.Danger => (summary.Text, "", B("Danger")),
+        _ => (summary.Text, "", B("Muted"))
+    };
 
     private void Info(string text) => MessageBox.Show(this, text, "Kiitou", MessageBoxButton.OK, MessageBoxImage.Information);
 
@@ -219,10 +232,13 @@ public partial class MainWindow : Window
     }
 
     private ApplyState _state;
+    /// <summary>Kiitou's mappings as the screen last showed them, to notice a change before acting.</summary>
+    private IReadOnlyList<HostsMapping> _shownManaged = [];
 
     private void RefreshHeader(HostsStatus status)
     {
         _state = status.State;
+        _shownManaged = status.ManagedMappings;
         bool locked = status.ProfileLocked;
         var items = _s.Profiles.Profiles.Select(p => new NamedItem
         {
@@ -243,11 +259,18 @@ public partial class MainWindow : Window
                 "Remove this profile's mappings from the Windows hosts file and unlock the profile list"),
             ApplyState.ChangesPending => ("Apply Changes", "\uE768", true,
                 "Save your changes and update the Windows hosts file in one step"),
-            ApplyState.UnknownMappings => ("Disable Profile", "\uE71A", false,
-                "Remove Kiitou's mappings, which match no saved profile, from the Windows hosts file"),
+            ApplyState.UnknownMappings => ("Review Mappings", "\uE7BA", false,
+                "See Kiitou's mappings, which match no saved profile, and remove them from the Windows hosts file"),
+            ApplyState.ExternallyModified => ("Reapply Profile", "\uE72C", true,
+                "Kiitou's lines in the hosts file were changed outside Kiitou. Review the difference, then write this profile again or disable it"),
+            ApplyState.ReviewChanges => ("Review Changes", "\uE72C", true,
+                "Kiitou's lines were changed outside Kiitou and you have edited the profile. Review both before writing anything"),
+            ApplyState.Unavailable => ("Apply Profile", "\uE768", true,
+                "The Windows hosts file can't be read, so Kiitou won't change it"),
             _ => ("Apply Profile", "\uE768", true,
                 "Save any changes to the selected profile, write it to the Windows hosts file, and return to Home")
         };
+        ApplyButton.IsEnabled = _state != ApplyState.Unavailable;
         ApplyText.Text = text;
         ApplyGlyph.Text = glyph;
         ApplyButton.Style = (Style)FindResource(accent ? "AccentBtn" : "Btn");
@@ -255,25 +278,40 @@ public partial class MainWindow : Window
         ApplyButton.Padding = new Thickness(14, 7, 14, 7);
         ApplyButton.ToolTip = tip;
 
-        // One badge: lit while the hosts file holds exactly what is on screen, grey otherwise.
-        bool lit = _state == ApplyState.Active;
-        Brush brush = lit ? B("Success") : B("Muted");
-        StateText.Foreground = StateGlyph.Foreground = brush;
-        StatePill.BorderBrush = lit ? B("Success") : B("Border");
-        StatePill.Opacity = lit ? 1.0 : 0.55;
-        StatePill.ToolTip = _state switch
+        // One badge. Green only when the hosts file holds exactly this profile with nothing
+        // overriding it; amber when it is applied but something needs attention; red when the
+        // hosts file cannot be checked; grey when no profile is applied.
+        string conflictText = status.Conflicts.Count > 0
+            ? $" {status.Conflicts.Count} other hosts entr{(status.Conflicts.Count == 1 ? "y maps" : "ies map")} the same hostname to a different address, so Windows may use that address instead."
+            : "";
+        string damagedText = status.BlockDamaged ? " Kiitou's section markers in the hosts file were altered." : "";
+        (string label, string badgeGlyph, string tone, bool lit, string badgeTip) = _state switch
         {
-            ApplyState.Active => "The hosts file contains exactly this profile's mappings.",
-            ApplyState.ChangesPending => "This profile is applied, but your changes are not in the hosts file yet.",
-            ApplyState.UnknownMappings => "Kiitou's mappings in the hosts file match no saved profile.",
-            _ => "No profile is applied."
+            ApplyState.Active when status.HasIntegrityWarning =>
+                (status.Conflicts.Count > 0 ? "Profile Active \u00B7 Conflict" : "Profile Active \u00B7 Altered", "\uE7BA", "Warning", true,
+                 "This profile's mappings are in the hosts file, but they may not all take effect." + conflictText + damagedText),
+            ApplyState.Active => ("Profile Active", "\uE73E", "Success", true, "The hosts file contains exactly this profile's mappings."),
+            ApplyState.ExternallyModified or ApplyState.ReviewChanges =>
+                ("Profile Modified", "\uE7BA", "Warning", true, "Kiitou's lines in the hosts file no longer match what Kiitou applied." + conflictText),
+            ApplyState.Unavailable => ("Hosts File Unavailable", "\uE783", "Danger", true,
+                "The hosts file could not be read: " + status.ReadError),
+            ApplyState.ChangesPending => ("Profile Active", "\uE73E", "Muted", false, "This profile is applied, but your changes are not in the hosts file yet." + conflictText),
+            ApplyState.UnknownMappings => ("Profile Active", "\uE73E", "Muted", false, "Kiitou's mappings in the hosts file match no saved profile."),
+            _ => ("Profile Active", "\uE73E", "Muted", false, "No profile is applied.")
         };
+        Brush brush = B(tone);
+        StateText.Text = label;
+        StateGlyph.Text = badgeGlyph;
+        StateText.Foreground = StateGlyph.Foreground = brush;
+        StatePill.BorderBrush = lit ? brush : B("Border");
+        StatePill.Opacity = lit ? 1.0 : 0.55;
+        StatePill.ToolTip = badgeTip;
     }
 
     private static readonly string[] HomeFilters =
     [
-        "All websites", "Enabled", "Disabled", "Connection Verified",
-        "Connection Works, Verification Incomplete", "Failed or Unsafe", "Not Tested"
+        "All websites", "Enabled", "Disabled", "Verified",
+        "Incomplete or Needs Retest", "Failed or Unsafe", "Not Tested"
     ];
 
     private void HomeFilter_Changed(object sender, RoutedEventArgs e)
@@ -291,7 +329,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Whether a website passes Home's search text and filter choice.</summary>
-    private bool PassesHomeFilter(WebsiteEntry website, ProfileWebsiteSelection selection, AddressCandidate? shown)
+    private bool PassesHomeFilter(WebsiteEntry website, ProfileWebsiteSelection selection, WebsiteSummary health)
     {
         string search = SearchBox.Text.Trim();
         if (search.Length > 0 &&
@@ -299,15 +337,16 @@ public partial class MainWindow : Window
             !website.Addresses.Any(a => a.IpAddress.Contains(search, StringComparison.OrdinalIgnoreCase)))
             return false;
 
-        VerificationStatus status = shown?.LastAssessment?.Status ?? VerificationStatus.NotTested;
         return FilterBox.SelectedIndex switch
         {
             1 => selection.Enabled,
             2 => !selection.Enabled,
-            3 => status == VerificationStatus.ConnectionVerified,
-            4 => status == VerificationStatus.ConnectionWorksVerificationIncomplete,
-            5 => status == VerificationStatus.FailedOrUnsafe,
-            6 => status == VerificationStatus.NotTested,
+            3 => health.State == WebsiteState.Verified,
+            4 => health.State is WebsiteState.VerificationIncomplete or WebsiteState.PartiallyTested
+                or WebsiteState.RetestRecommended or WebsiteState.VerifiedViaProxy,
+            // Any failed assigned address, including a partial failure.
+            5 => health.IsFailure,
+            6 => health.State is WebsiteState.NotTested or WebsiteState.NoAddress,
             _ => true
         };
     }
@@ -330,10 +369,8 @@ public partial class MainWindow : Window
         foreach (WebsiteEntry website in _s.Catalog.Websites)
         {
             ProfileWebsiteSelection selection = _s.Working.View(website.Id);
-            AddressCandidate? v4 = website.Addresses.FirstOrDefault(a => a.Id == selection.SelectedIpv4Id);
-            AddressCandidate? v6 = website.Addresses.FirstOrDefault(a => a.Id == selection.SelectedIpv6Id);
-            AddressCandidate? shown = v4 ?? v6;
-            if (!PassesHomeFilter(website, selection, shown)) continue;
+            WebsiteSummary health = WebsiteHealth.Summarize(website, selection, DateTime.UtcNow);
+            if (!PassesHomeFilter(website, selection, health)) continue;
 
             // A drop-down is shown for each address family the website has candidates for.
             bool hasV4 = website.Addresses.Any(a => IpAddressRules.FamilyOf(a.IpAddress) == IpFamily.IPv4);
@@ -345,8 +382,8 @@ public partial class MainWindow : Window
 
             string summary = !selection.Enabled
                 ? "Disabled"
-                : shown is null ? "Enabled, but no address is assigned" : "Enabled";
-            var (text, glyph, brush) = Display(shown?.LastAssessment);
+                : health.State == WebsiteState.NoAddress ? "Enabled, but no address is assigned" : "Enabled";
+            var (text, glyph, brush) = Display(health);
 
             rows.Add(new WebsiteRow
             {
@@ -382,7 +419,8 @@ public partial class MainWindow : Window
         if (!_ready) return;
         if (status is not null)
         {
-            bool problem = status.ReadError is not null || status.BlockDamaged;
+            bool problem = status.ReadError is not null || status.BlockDamaged || status.Conflicts.Count > 0 ||
+                status.State is ApplyState.ExternallyModified or ApplyState.ReviewChanges || status.MappingsRemovedExternally;
             FooterHosts.Text = status.ReadError is not null
                 ? "Could not be read"
                 : status.ManagedMappingCount == 0
@@ -395,7 +433,9 @@ public partial class MainWindow : Window
         string applied = _state switch
         {
             ApplyState.Active or ApplyState.ChangesPending => _s.Profiles.Active.Name,
+            ApplyState.ExternallyModified or ApplyState.ReviewChanges => _s.Profiles.Active.Name + " (changed outside Kiitou)",
             ApplyState.UnknownMappings => "mappings that match no saved profile",
+            ApplyState.Unavailable => "unknown",
             _ => "none"
         };
         FooterMessage.Text = _message ?? "Applied: " + applied;
@@ -468,45 +508,136 @@ public partial class MainWindow : Window
             Info("Please wait for the current operation to finish, or cancel it.");
             return;
         }
-        if (_state is ApplyState.Active or ApplyState.UnknownMappings)
+
+        // Act on the hosts file as it is now, not as the screen last showed it.
+        HostsStatus now = _s.GetHostsStatus();
+        if (now.State != _state || !now.ManagedMappings.SequenceEqual(_shownManaged))
         {
-            await RunHostsOperationAsync("Disabling the profile...", _s.RemoveAllMappings,
-                _state == ApplyState.Active
-                    ? $"Disabled \"{_s.Profiles.Active.Name}\": its mappings were removed from the hosts file."
-                    : "Kiitou's mappings were removed from the hosts file.");
+            _message = null;
+            RefreshAll();
+            Info("The hosts file changed since this screen was last updated. The current state is shown now; check it and try again.");
             return;
         }
 
+        string name = _s.Profiles.Active.Name;
+        switch (now.State)
+        {
+            case ApplyState.Unavailable:
+                Warn("The hosts file can't be read, so Kiitou won't change it.\n\n" + now.ReadError);
+                return;
+            case ApplyState.Active:
+                await DisableAsync($"Disabled \"{name}\": its mappings were removed from the hosts file.");
+                return;
+            case ApplyState.UnknownMappings:
+            {
+                string body = "Kiitou's lines in the hosts file match no saved profile";
+                body += now.AmbiguousProfiles.Count > 1
+                    ? $", or match several equal profiles ({string.Join(", ", now.AmbiguousProfiles)}) that Kiitou can't tell apart:\n\n"
+                    : ":\n\n";
+                body += List(now.ManagedMappings) + "\n\nRemoving them takes them out of the hosts file. Your saved websites and profiles are not changed.";
+                if (ChoiceDialog.Ask(this, "Kiitou's mappings", body, "Remove Them", "Cancel") == 0)
+                    await DisableAsync("Kiitou's mappings were removed from the hosts file.");
+                return;
+            }
+            case ApplyState.ExternallyModified:
+            {
+                string body = Difference(_s.LastAppliedMappings ?? [], now.ManagedMappings) +
+                    $"\n\nReapply writes \"{name}\" as you saved it. Disable removes Kiitou's lines instead.";
+                int choice = ChoiceDialog.Ask(this, "Kiitou's lines were changed outside Kiitou", body,
+                    "Reapply Profile", "Disable Profile", "Cancel");
+                if (choice == 0) await ApplyAsync();
+                else if (choice == 1) await DisableAsync($"Disabled \"{name}\": Kiitou's lines were removed from the hosts file.");
+                return;
+            }
+            case ApplyState.ReviewChanges:
+            {
+                IReadOnlyList<HostsMapping> applied = _s.LastAppliedMappings ?? [];
+                string body = "Changed outside Kiitou:\n" + Difference(applied, now.ManagedMappings) +
+                    "\n\nYour changes to the profile:\n" + Difference(applied, _s.Working.BuildMappings(), "Added by you", "Removed by you") +
+                    $"\n\nApply My Profile saves your changes and writes \"{name}\". Disable removes Kiitou's lines instead.";
+                int choice = ChoiceDialog.Ask(this, "Review the changes before writing", body,
+                    "Apply My Profile", "Disable Profile", "Cancel");
+                if (choice == 0) await ApplyAsync();
+                else if (choice == 1) await DisableAsync($"Disabled \"{name}\": Kiitou's lines were removed from the hosts file.");
+                return;
+            }
+            default:
+                await ApplyAsync();
+                return;
+        }
+    }
+
+    private Task DisableAsync(string successText) =>
+        RunHostsOperationAsync("Disabling the profile...", _s.RemoveAllMappings, successText);
+
+    private static string List(IEnumerable<HostsMapping> mappings)
+    {
+        var lines = mappings.Select(m => $"    {m.IpAddress}  {m.Hostname}").ToList();
+        return lines.Count == 0 ? "    (none)" : string.Join("\n", lines.Take(15)) + (lines.Count > 15 ? $"\n    \u2026 and {lines.Count - 15} more" : "");
+    }
+
+    /// <summary>Describes how <paramref name="now"/> differs from <paramref name="before"/>, line by line.</summary>
+    private static string Difference(IReadOnlyList<HostsMapping> before, IReadOnlyList<HostsMapping> now,
+        string addedLabel = "In the hosts file now, but not what Kiitou applied", string removedLabel = "Applied by Kiitou, but no longer in the hosts file")
+    {
+        var added = now.Except(before).ToList();
+        var removed = before.Except(now).ToList();
+        if (added.Count == 0 && removed.Count == 0) return "    No difference.";
+        var parts = new List<string>();
+        if (added.Count > 0) parts.Add(addedLabel + ":\n" + List(added));
+        if (removed.Count > 0) parts.Add(removedLabel + ":\n" + List(removed));
+        return string.Join("\n", parts);
+    }
+
+    /// <summary>
+    /// Saves any changes to the selected profile and writes it, after saying everything worth
+    /// knowing first. When the hosts file already holds it, the same concerns are still reported.
+    /// </summary>
+    private async Task ApplyAsync()
+    {
         string? done = null;
         bool leaveEditing = false;
         try
         {
             if (_s.HasUnsavedChanges) _s.SaveToCurrentProfile();
+            string name = _s.Profiles.Active.Name;
 
             HostsApplyPreview preview = _s.PreviewApply();
             if (preview.Desired.Count == 0 && preview.Analysis.ManagedMappings.Count == 0)
             {
-                Info($"\"{_s.Profiles.Active.Name}\" has no enabled website with an address assigned, so there is nothing to apply.");
-                return;
-            }
-            if (!preview.ChangeNeeded)
-            {
-                leaveEditing = true;
-                done = $"\"{_s.Profiles.Active.Name}\" is saved and already applied.";
+                Info($"\"{name}\" has no enabled website with an address assigned, so there is nothing to apply.");
                 return;
             }
 
-            // Ask only when there is something the user needs to know before the file is written.
-            var warnings = new List<string>();
-            if (preview.ExternalEditDetected)
-                warnings.Add("The hosts file was changed outside Kiitou since Kiitou last wrote it. Those changes will be kept.");
+            // Concerns are gathered before deciding whether anything needs writing, so an
+            // already-applied profile still reports conflicts and doubtful addresses.
+            var concerns = new List<string>();
             if (preview.Analysis.BlockDamaged)
-                warnings.Add("Kiitou's section markers in the hosts file were altered. Only Kiitou's own tagged lines will be replaced.");
+                concerns.Add("Kiitou's section markers in the hosts file were altered. Only Kiitou's own tagged lines will be replaced.");
             foreach (HostsConflict conflict in preview.Conflicts)
-                warnings.Add($"Line {conflict.Existing.LineNumber} of the hosts file already maps {conflict.Existing.Hostname} to {conflict.Existing.IpAddress}. Windows uses the first entry, so that line will win over {conflict.Desired.IpAddress} until you remove it yourself.");
-            foreach (SelectionIssue issue in new SelectionEditor(_s.Config, _s.Profiles.Active.Selections).FindIssues())
-                warnings.Add(issue.Message);
-            if (warnings.Count > 0 && !Confirm(string.Join("\n\n", warnings) + "\n\nApply anyway?")) return;
+                concerns.Add($"Line {conflict.Existing.LineNumber} of the hosts file also maps {conflict.Existing.Hostname} to {conflict.Existing.IpAddress}. Windows may use that address instead of {conflict.Desired.IpAddress}. Kiitou doesn't change lines it didn't write.");
+            foreach (SelectionIssue issue in new SelectionEditor(_s.Config, _s.Profiles.Active.Selections).FindIssues(DateTime.UtcNow))
+                concerns.Add(issue.Message);
+            const int shown = 12;
+            string concernText = string.Join("\n\n", concerns.Take(shown)) +
+                (concerns.Count > shown ? $"\n\n\u2026 and {concerns.Count - shown} more." : "");
+
+            if (!preview.ChangeNeeded)
+            {
+                leaveEditing = true;
+                done = $"\"{name}\" is saved and already applied.";
+                if (concerns.Count > 0) Warn(done + " Worth knowing:\n\n" + concernText);
+                return;
+            }
+
+            if (preview.ExternalEditDetected)
+                concerns.Insert(0, "The hosts file was changed outside Kiitou since Kiitou last wrote it. Lines Kiitou didn't write are kept.");
+            if (concerns.Count > 0)
+            {
+                concernText = string.Join("\n\n", concerns.Take(shown)) +
+                    (concerns.Count > shown ? $"\n\n\u2026 and {concerns.Count - shown} more." : "");
+                if (!Confirm(concernText + "\n\nApply anyway?")) return;
+            }
 
             _busy = true;
             SetMessage("Applying profile to the hosts file...");
@@ -514,8 +645,8 @@ public partial class MainWindow : Window
             _busy = false;
             int count = preview.Desired.Count;
             done = ReportHostsOutcome(result,
-                $"Applied \"{_s.Profiles.Active.Name}\": {count} mapping{(count == 1 ? "" : "s")} written to the hosts file.");
-            leaveEditing = result.Succeeded;
+                $"Applied \"{name}\": {count} mapping{(count == 1 ? "" : "s")} written to the hosts file.");
+            leaveEditing = result.Wrote;
         }
         catch (CatalogException ex)
         {
@@ -523,7 +654,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            Warn("The hosts file could not be changed.\n\n" + ex.Message);
+            Warn("The hosts file was not changed.\n\n" + ex.Message);
         }
         finally
         {
@@ -540,6 +671,15 @@ public partial class MainWindow : Window
     /// </summary>
     private string? ReportHostsOutcome(HostsOperationResult result, string successText)
     {
+        string? text = OutcomeText(result, successText);
+        if (result.RecordError is { } error)
+            Warn("The hosts file was changed, but Kiitou couldn't save its own record of the change:\n\n" + error +
+                 "\n\nKiitou checks the hosts file again when it next starts.");
+        return text;
+    }
+
+    private string? OutcomeText(HostsOperationResult result, string successText)
+    {
         switch (result.Outcome)
         {
             case HostsWriteOutcome.Success:
@@ -552,6 +692,12 @@ public partial class MainWindow : Window
                 return "The hosts file was not changed.";
             case HostsWriteOutcome.HostsChanged:
                 Warn("The hosts file was changed by something else while Kiitou was preparing. Nothing was written. Please try again.");
+                return null;
+            case HostsWriteOutcome.WrittenUnverified:
+                Warn("The hosts file was written, but Kiitou couldn't read it back to check it. Open the Hosts File page to see what it contains now.");
+                return "The hosts file was written but could not be checked.";
+            case HostsWriteOutcome.HelperFailed:
+                Warn("Kiitou couldn't confirm whether the hosts file changed: the part of Kiitou that writes it with administrator rights stopped unexpectedly. Open the Hosts File page to see what it contains now.");
                 return null;
             case HostsWriteOutcome.VerifyFailed:
                 Warn("The hosts file does not contain what Kiitou tried to write. Security software may have blocked or reverted the change. A backup of the previous file is in Kiitou's backup folder.");

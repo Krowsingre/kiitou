@@ -14,8 +14,10 @@ public enum HostsWriteOutcome
     SuccessFlushFailed = 6,
     /// <summary>The user declined the Windows elevation prompt; nothing was changed.</summary>
     Cancelled = 100,
-    /// <summary>The elevated helper could not be started or ended abnormally.</summary>
-    HelperFailed = 101
+    /// <summary>The elevated helper could not be started or ended abnormally. Whether the file changed is not known.</summary>
+    HelperFailed = 101,
+    /// <summary>The write was reported done, but the file could not be read back to check it.</summary>
+    WrittenUnverified = 102
 }
 
 /// <summary>The only instruction the privileged helper accepts.</summary>

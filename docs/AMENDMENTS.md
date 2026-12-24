@@ -151,6 +151,44 @@ the pass audits, **this file wins**.
   file is removed on the next start. If the folder cannot be written to, Kiitou says so and points
   to the releases page instead.
 
+### Phase 1: trustworthy status (development branch, pending independent audit)
+- **A website's status counts every assigned address.** Home no longer shows only the IPv4 result.
+  Health, freshness (7 days; an expired certificate seen in a test also asks for a retest) and
+  connection (direct or test proxy) are kept apart and combined by fixed rules in
+  `Kiitou.Core/Verification/WebsiteHealth.cs`: any failure shows ("Failed", "Partial Failure (IPv6)",
+  "Failed (IPv4)", with "Retest" when the failing result is old); then "Partially Tested" /
+  "Not Tested"; then "Verification Incomplete"; then "Retest Recommended", "Verified via Proxy" or
+  "Verified". The Failed or Unsafe filter includes partial failures.
+- **Direct and proxy results are stored separately** (`LastDirectAssessment`, `LastProxyAssessment`);
+  `LastAssessment` stays as the latest result. Each result records the proxy the test actually
+  connected through, and a location found for a different connection is not attached to it.
+- **Results carry structured issue codes** (`Issues`, `FlaggedBy`). Warnings are worded from the codes,
+  never by searching the stored text. Results from before 0.9.6 have no codes and are worded generally.
+- **Before applying, Kiitou warns** about assigned addresses that failed (worst first: reputation flag,
+  certificate, connection), were never tested, are out of date, or were only tested through the proxy.
+  Disabled websites are not mentioned. Conflicts and doubtful addresses are reported even when the
+  profile is already applied and nothing needs writing. Kiitou never substitutes another address.
+- **Kiitou records exactly what it applied** (`Hosts.LastAppliedMappings`, `Hosts.LastOperation`),
+  updated only by Apply, Disable and Restore. Comparing it with the file and the screen gives the new
+  states: **Profile Modified** with **Reapply Profile** (Kiitou's lines changed outside Kiitou),
+  **Review Changes** (changed outside Kiitou and edited by you), **Review Mappings** (lines that match
+  no profile, or several equal profiles that cannot be told apart), and **Hosts File Unavailable**
+  (the file cannot be read; nothing is offered). An applied profile with a conflicting line shows an
+  amber **Profile Active · Conflict** badge, worded "Windows may use the other address".
+- **The profile stays locked in every state where Kiitou's mappings are present or unknown.**
+- **The header button re-reads the hosts file when pressed** and asks again if it changed since the
+  screen was drawn.
+- **At startup, Kiitou reconciles its record with the hosts file.** A profile is associated only when
+  exactly one fits (the selected one, the one recorded as applied, or a single match); otherwise the
+  ambiguity is shown and nothing is switched. The same rule now applies after restoring a backup.
+- **Outcomes are reported honestly.** A write that could not be read back is reported as written but
+  unchecked; a helper that stopped unexpectedly as "couldn't confirm whether the hosts file changed";
+  a settings save that failed after the hosts file changed as exactly that. This covers Apply, Disable
+  and Restore.
+- **Settings schema 3.** Settings from 0.9.5 are converted: each stored result is copied into the
+  direct or proxy slot it came from. No issue codes or applied-mapping record are invented; the record
+  is filled in from the hosts file only when the file is byte for byte what Kiitou last wrote.
+
 ### Not verified
 - AbuseIPDB and VirusTotal were tested only against simulated replies; no account was available.
 - Auto mode following a live change of the Windows setting was not exercised on the build runner.

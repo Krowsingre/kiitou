@@ -148,8 +148,9 @@ public class CatalogTests
         s.Editor.EnableAll();
         s.Editor.SelectAddress(s.Media.Id, IpFamily.IPv4, s.MediaV4.Id);
 
-        SelectionIssue issue = Assert.Single(s.Editor.FindIssues());
-        Assert.Equal(s.Example.Id, issue.WebsiteId);
+        // The other enabled website's address has never been tested, which is reported separately.
+        SelectionIssue issue = Assert.Single(s.Editor.FindIssues(), i => i.WebsiteId == s.Example.Id);
+        Assert.Contains("no address assigned", issue.Message);
         Assert.Equal(new[] { new HostsMapping("203.0.113.10", "media.example.com") }, s.Editor.BuildMappings());
     }
 

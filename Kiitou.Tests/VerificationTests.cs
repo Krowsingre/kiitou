@@ -262,12 +262,12 @@ public class VerificationTests
     }
 
     [Fact]
-    public void AssessmentsGoStaleAfterADay()
+    public void AssessmentsGoStaleAfterSevenDays()
     {
         AddressAssessment result = LegitimacyAssessor.Assess(Input(Passing(Candidate), Dns(Candidate)), Now);
 
-        Assert.False(LegitimacyAssessor.IsStale(result, Now.AddHours(23)));
-        Assert.True(LegitimacyAssessor.IsStale(result, Now.AddHours(25)));
+        Assert.False(LegitimacyAssessor.IsStale(result, Now.AddDays(6.9)));
+        Assert.True(LegitimacyAssessor.IsStale(result, Now.AddDays(7)));
         Assert.False(LegitimacyAssessor.IsStale(null, Now));
     }
 

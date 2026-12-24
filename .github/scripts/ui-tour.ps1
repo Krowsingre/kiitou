@@ -122,7 +122,7 @@ function Write-Config([string]$Color, [string]$Mode, [bool]$Tray) {
             [ordered]@{ Id = $ids.s1; Hostname = "example.com"; Addresses = @(
                 [ordered]@{ Id = $ids.a1; IpAddress = "93.184.216.34"; LastAssessment = $verified },
                 [ordered]@{ Id = $ids.a2; IpAddress = "151.101.1.69"; LastAssessment = $incomplete },
-                [ordered]@{ Id = $ids.a3; IpAddress = "2606:2800:220:1:248:1893:25c8:1946" }) },
+                [ordered]@{ Id = $ids.a3; IpAddress = "2606:2800:220:1:248:1893:25c8:1946"; LastAssessment = $failed }) },
             [ordered]@{ Id = $ids.s2; Hostname = "cdn.example.com"; Addresses = @(
                 [ordered]@{ Id = $ids.a4; IpAddress = "2606:2800:220:1:248:1893:25c8:1947"; LastAssessment = $incomplete },
                 [ordered]@{ Id = $ids.a5; IpAddress = "104.18.26.120" }) },
@@ -190,6 +190,26 @@ function Find-ById($process, [string]$automationId) {
     $condition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $automationId)
     return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Find-ByName($process, [string]$name) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Select-Filter($process, [string]$name) {
+    $box = Find-ById $process "FilterBox"
+    $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 400
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $item = $box.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $item) { Save-Shot $process "failure"; throw "The Home filter has no '$name' choice" }
+    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Start-Sleep -Milliseconds 600
 }
 
 function Assert-Alive($process, [string]$after) {
@@ -482,9 +502,22 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     if ((Get-Button $p) -ne "Apply Profile") { throw "Expected the button to read 'Apply Profile', saw '$(Get-Button $p)'" }
     if (-not (Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list should be free while nothing is applied" }
 
-    # Apply from another view: it must write the profile and return to Home, with no message box.
+    # A website whose IPv4 address works but whose IPv6 address failed must show the failure.
+    if ($null -eq (Find-ByName $p "Partial Failure (IPv6)")) { Save-Shot $p "failure"; throw "Home did not show 'Partial Failure (IPv6)' for example.com" }
+    Select-Filter $p "Failed or Unsafe"
+    if ($null -eq (Find-ByName $p "Partial Failure (IPv6)")) { Save-Shot $p "failure"; throw "The 'Failed or Unsafe' filter left out the partly failed website" }
+    if ($null -ne (Find-ByName $p "cdn.example.com")) { Save-Shot $p "failure"; throw "The 'Failed or Unsafe' filter showed a website with no failed address" }
+    Save-Shot $p "e2e-0-failed-filter"
+    Select-Filter $p "All websites"
+    Write-Host "  Home shows 'Partial Failure (IPv6)' and the Failed filter includes it"
+
+    # Apply from another view: Kiitou first warns about the failed and untested addresses, then
+    # writes the profile and returns to Home.
     Select-Nav $p "NavWebsites"
     Invoke-Button $p "ApplyButton"
+    $warning = Click-Dialog $p "Yes"
+    if ($warning -notlike "*could not be connected*" -and $warning -notlike "*failed*") { throw "The warning before applying did not mention the failed addresses: $warning" }
+    if ($warning -notlike "*could not be confirmed*") { throw "The warning before applying did not mention the incomplete address: $warning" }
     Wait-Until { (Get-ManagedCount) -eq 4 } "4 managed hosts entries after applying" $p
     Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after applying" $p
     Assert-NoDialog $p "applying"

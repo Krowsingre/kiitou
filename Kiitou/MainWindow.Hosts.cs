@@ -35,15 +35,21 @@ public partial class MainWindow
             {
                 ApplyState.Active => $"They are exactly the profile \"{_s.Profiles.Active.Name}\".",
                 ApplyState.ChangesPending => $"\"{_s.Profiles.Active.Name}\" is applied, but your changes to it are not in the hosts file yet. Use Apply Changes.",
-                ApplyState.UnknownMappings => "They match no saved profile. Use Disable Profile to remove them.",
-                _ => "No profile is applied."
+                ApplyState.ExternallyModified => $"Kiitou's lines for \"{_s.Profiles.Active.Name}\" were changed outside Kiitou. Use Reapply Profile to review and fix them.",
+                ApplyState.ReviewChanges => $"Kiitou's lines for \"{_s.Profiles.Active.Name}\" were changed outside Kiitou, and you have also edited the profile. Use Review Changes.",
+                ApplyState.UnknownMappings => status.AmbiguousProfiles.Count > 1
+                    ? $"They match several equal profiles ({string.Join(", ", status.AmbiguousProfiles)}) that Kiitou can't tell apart. Use Review Mappings."
+                    : "They match no saved profile. Use Review Mappings to see and remove them.",
+                _ => status.MappingsRemovedExternally
+                    ? "No profile is applied: the mappings Kiitou applied were removed outside Kiitou."
+                    : "No profile is applied."
             });
             if (status.ExternalEditDetected)
                 lines.Add("The hosts file has been changed outside Kiitou since Kiitou last wrote it. Those changes are kept.");
             if (status.BlockDamaged)
                 lines.Add("Kiitou's section markers have been altered. Only lines tagged \"# Kiitou\" inside the section will be replaced.");
             foreach (HostsConflict conflict in status.Conflicts)
-                lines.Add($"Conflict: line {conflict.Existing.LineNumber} maps {conflict.Existing.Hostname} to {conflict.Existing.IpAddress} and takes precedence over Kiitou's {conflict.Desired.IpAddress}.");
+                lines.Add($"Conflict: line {conflict.Existing.LineNumber} also maps {conflict.Existing.Hostname} to {conflict.Existing.IpAddress}. Windows may use that address instead of Kiitou's {conflict.Desired.IpAddress}.");
         }
         HostsSummary.Text = string.Join("\n", lines);
 

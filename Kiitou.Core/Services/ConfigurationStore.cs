@@ -253,9 +253,13 @@ public sealed class ConfigurationStore
         {
             foreach (AddressCandidate candidate in website.Addresses)
             {
-                if (candidate.LastAssessment is not { } assessment) continue;
-                assessment.Reasons ??= [];
-                assessment.Warnings ??= [];
+                foreach (AddressAssessment? stored in new[] { candidate.LastAssessment, candidate.LastDirectAssessment, candidate.LastProxyAssessment })
+                {
+                    if (stored is null) continue;
+                    stored.Reasons ??= [];
+                    stored.Warnings ??= [];
+                    stored.Issues ??= [];
+                }
             }
             if (!HostnameRules.IsNormalized(website.Hostname))
                 throw new InvalidDataException($"Configuration contains an invalid hostname: \"{website.Hostname}\".");

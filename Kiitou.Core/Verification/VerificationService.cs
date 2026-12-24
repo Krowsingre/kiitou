@@ -57,7 +57,7 @@ public sealed class VerificationService
 
         AddressAssessment assessment = LegitimacyAssessor.Assess(
             new AssessmentInput(address.IpAddress, test, dns, reference, referenceDetail, reputation), _utcNow());
-        address.LastAssessment = assessment;
+        address.Record(assessment);
         return assessment;
     }
 

@@ -110,8 +110,8 @@ public partial class MainWindow
             TestDetail.Text = "Select an address to see the reasons for its status.";
             return;
         }
-        AddressAssessment? assessment = _s.Catalog.Websites
-            .SelectMany(w => w.Addresses).FirstOrDefault(a => a.Id == row.Id)?.LastAssessment;
+        AddressCandidate? candidate = _s.Catalog.Websites.SelectMany(w => w.Addresses).FirstOrDefault(a => a.Id == row.Id);
+        AddressAssessment? assessment = candidate?.LastAssessment;
         if (assessment is null)
         {
             TestDetail.Text = $"{row.IpAddress} for {row.Hostname} has not been tested.";
@@ -125,7 +125,15 @@ public partial class MainWindow
         else if (assessment.ThroughProxy)
             text.AppendLine("Tested through the test proxy; its location was not found out.");
         if (LegitimacyAssessor.IsStale(assessment, DateTime.UtcNow))
-            text.AppendLine("This result is more than a day old. Test again for a current answer.");
+            text.AppendLine(assessment.CertificateNotAfterUtc is DateTime expired && expired <= DateTime.UtcNow
+                ? "The certificate seen in this test has expired since. Test again for a current answer."
+                : "This result is more than 7 days old, or has no usable date. Test again for a current answer.");
+        // The other connection's result, when there is one: a proxy result says nothing about this
+        // computer's own connection, and the other way round.
+        AddressAssessment? other = assessment.ThroughProxy ? candidate?.LastDirectAssessment : candidate?.LastProxyAssessment;
+        if (other is not null && !ReferenceEquals(other, assessment))
+            text.AppendLine($"Earlier result {(other.ThroughProxy ? "through the test proxy" : "over this computer's own connection")}: " +
+                            $"{LegitimacyAssessor.StatusText(other.Status)}, checked {Local(other.AssessedUtc)}.");
         foreach (string reason in assessment.Reasons) text.AppendLine("• " + reason);
         foreach (string warning in assessment.Warnings) text.AppendLine("• Warning: " + warning);
         if (assessment.CertificateSubject is not null)

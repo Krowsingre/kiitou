@@ -197,13 +197,13 @@ public class SessionTests
         fx.Session.Save();
         KeiSessionCheck(fx.Open(), applied, ApplyState.Active);
 
-        // Mappings whose profile is no longer recorded can only be cleared.
+        // Mappings whose profile is no longer recorded can only be cleared, and keep the selection locked.
         fx.Session.Config.ActiveProfileId = applied;
         fx.Session.Config.Hosts.LastAppliedProfileId = null;
         fx.Session.Save();
         KiitouSession unknown = fx.Open();
         Assert.Equal(ApplyState.UnknownMappings, unknown.GetHostsStatus().State);
-        Assert.False(unknown.GetHostsStatus().ProfileLocked);
+        Assert.True(unknown.GetHostsStatus().ProfileLocked);
         Assert.True(unknown.RemoveAllMappings().Succeeded);
         Assert.Equal(ApplyState.NothingApplied, unknown.GetHostsStatus().State);
     }

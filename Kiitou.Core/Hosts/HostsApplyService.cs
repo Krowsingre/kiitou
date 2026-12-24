@@ -15,9 +15,14 @@ public sealed record HostsApplyPreview(
 public sealed record HostsOperationResult(
     HostsWriteOutcome Outcome,
     string? BackupPath,
-    string? NewSha256)
+    string? NewSha256,
+    string? RecordError = null)
 {
+    /// <summary>Written and confirmed by reading the file back.</summary>
     public bool Succeeded => Outcome is HostsWriteOutcome.Success or HostsWriteOutcome.SuccessFlushFailed;
+
+    /// <summary>The file was changed as requested, confirmed or not.</summary>
+    public bool Wrote => Succeeded || Outcome == HostsWriteOutcome.WrittenUnverified;
 }
 
 /// <summary>
@@ -103,8 +108,17 @@ public sealed class HostsApplyService
         var result = new HostsOperationResult(outcome, backupPath, null);
         if (!result.Succeeded) return result;
 
-        // Confirm from the unelevated side that the file really holds what was requested.
-        HostsSnapshot written = _hosts.Read();
+        // Confirm from the unelevated side that the file really holds what was requested. The write
+        // has already happened, so a failed read must not be reported as "nothing changed".
+        HostsSnapshot written;
+        try
+        {
+            written = _hosts.Read();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return result with { Outcome = HostsWriteOutcome.WrittenUnverified };
+        }
         return written.Text == expectedText
             ? result with { NewSha256 = written.Sha256 }
             : result with { Outcome = HostsWriteOutcome.VerifyFailed };

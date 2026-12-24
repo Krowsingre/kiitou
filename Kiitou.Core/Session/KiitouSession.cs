@@ -16,8 +16,14 @@ public enum ApplyState
     Active,
     /// <summary>The applied profile has been edited since. The button applies the changes.</summary>
     ChangesPending,
-    /// <summary>Kiitou's mappings are in the hosts file but belong to no saved profile. The button clears them.</summary>
-    UnknownMappings
+    /// <summary>Kiitou's mappings are in the hosts file but belong to no saved profile. The button reviews them.</summary>
+    UnknownMappings,
+    /// <summary>Kiitou's own lines differ from what it last applied, and the user changed nothing. The button reapplies.</summary>
+    ExternallyModified,
+    /// <summary>Kiitou's lines were changed outside Kiitou and the profile was also edited. The button shows both.</summary>
+    ReviewChanges,
+    /// <summary>The hosts file could not be read, so nothing is known about it. The button is disabled.</summary>
+    Unavailable
 }
 
 /// <summary>How the hosts file currently relates to the selected profile.</summary>
@@ -30,8 +36,23 @@ public sealed record HostsStatus(
     string? ReadError,
     ApplyState State = ApplyState.NothingApplied)
 {
-    /// <summary>While a profile is applied the profile drop-down stays on it.</summary>
-    public bool ProfileLocked => State is ApplyState.Active or ApplyState.ChangesPending;
+    /// <summary>Kiitou's mappings as they are in the file now.</summary>
+    public IReadOnlyList<HostsMapping> ManagedMappings { get; init; } = [];
+
+    /// <summary>Kiitou had applied mappings and they are all gone, removed outside Kiitou.</summary>
+    public bool MappingsRemovedExternally { get; init; }
+
+    /// <summary>Saved profiles whose mappings all equal Kiitou's lines, when there is more than one and none can be told apart.</summary>
+    public IReadOnlyList<string> AmbiguousProfiles { get; init; } = [];
+
+    /// <summary>
+    /// While Kiitou's mappings are present, or their state is not known, the selected profile cannot
+    /// be switched, deleted or replaced.
+    /// </summary>
+    public bool ProfileLocked => State != ApplyState.NothingApplied;
+
+    /// <summary>The profile is applied but something else in the hosts file may override it, or its markers were altered.</summary>
+    public bool HasIntegrityWarning => Conflicts.Count > 0 || BlockDamaged;
 }
 
 /// <summary>
@@ -49,14 +70,18 @@ public sealed class KiitouSession
 
     private readonly ILocationService? _location;
     private readonly Func<Socks5Proxy?> _proxy;
+    private readonly Action<AppConfiguration> _persist;
+    private IReadOnlyList<string> _ambiguousProfiles = [];
     private (PublicLocation Location, string ProxyKey)? _origin;
     private static readonly TimeSpan OriginLifetime = TimeSpan.FromMinutes(10);
 
     public KiitouSession(
         ConfigurationStore store, AppConfiguration config, HostsApplyService hosts,
         IDnsResolver dns, IAddressTester tester, IReputationProvider? reputation = null, Func<DateTime>? utcNow = null,
-        ILocationService? location = null, TestLogStore? testLog = null, Func<Socks5Proxy?>? proxy = null)
+        ILocationService? location = null, TestLogStore? testLog = null, Func<Socks5Proxy?>? proxy = null,
+        Action<AppConfiguration>? persist = null)
     {
+        _persist = persist ?? store.Save;
         _location = location;
         TestLog = testLog;
         _proxy = proxy ?? (() => null);
@@ -69,29 +94,97 @@ public sealed class KiitouSession
         Catalog = new WebsiteCatalog(config);
         Profiles = new ProfileManager(config, _utcNow);
         Working = new SelectionEditor(config, SelectionEditor.Copy(Profiles.Active.Selections));
-        FollowAppliedProfile();
+        Reconcile();
+    }
+
+    /// <summary>
+    /// Brings Kiitou's record of what it applied in line with the hosts file at startup. The file
+    /// says which mappings exist; it does not always say which named profile wrote them, so a
+    /// profile is only associated when that is unambiguous.
+    /// </summary>
+    private void Reconcile()
+    {
+        try
+        {
+            var (snapshot, analysis) = _hosts.Inspect();
+            IReadOnlyList<HostsMapping> managed = analysis.ManagedMappings;
+            HostsState record = Config.Hosts;
+            bool fileAsLeft = !string.IsNullOrEmpty(record.LastWrittenSha256) &&
+                string.Equals(record.LastWrittenSha256, snapshot.Sha256, StringComparison.OrdinalIgnoreCase);
+
+            if (fileAsLeft)
+            {
+                // The file is byte for byte what Kiitou last wrote, so its lines are what Kiitou applied.
+                if (record.LastAppliedMappings is null)
+                {
+                    record.LastAppliedMappings = [.. managed];
+                    TrySave();
+                }
+            }
+            else if (managed.Count > 0 &&
+                     (record.LastAppliedMappings is null || !managed.SequenceEqual(record.LastAppliedMappings)))
+            {
+                // Kiitou's lines differ from its record, for example after a write whose record could
+                // not be saved. Associate a profile only when exactly one fits.
+                (MappingProfile? match, IReadOnlyList<string> ambiguous) = MatchProfile(managed);
+                _ambiguousProfiles = ambiguous;
+                if (match is not null)
+                {
+                    record.LastAppliedProfileId = match.Id;
+                    record.LastAppliedMappings = [.. managed];
+                    record.LastWrittenSha256 = snapshot.Sha256;
+                    record.LastOperation ??= "apply";
+                    TrySave();
+                }
+            }
+            FollowAppliedProfile(managed.Count);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The hosts file could not be read; the status shown to the user reports that.
+        }
+    }
+
+    /// <summary>
+    /// The saved profile whose mappings equal <paramref name="mappings"/>. The selected profile wins,
+    /// then the one Kiitou recorded as applied, then a single match. Several matches that none of
+    /// those settle are reported as ambiguous and nothing is chosen.
+    /// </summary>
+    private (MappingProfile? Match, IReadOnlyList<string> Ambiguous) MatchProfile(IReadOnlyList<HostsMapping> mappings)
+    {
+        var matches = Config.Profiles.Where(p => Profiles.BuildMappings(p.Id).SequenceEqual(mappings)).ToList();
+        if (matches.Count == 0) return (null, []);
+        MappingProfile? chosen = matches.FirstOrDefault(p => p.Id == Config.ActiveProfileId)
+            ?? matches.FirstOrDefault(p => p.Id == Config.Hosts.LastAppliedProfileId)
+            ?? (matches.Count == 1 ? matches[0] : null);
+        return chosen is not null ? (chosen, []) : (null, matches.Select(p => p.Name).ToList());
+    }
+
+    private void TrySave()
+    {
+        try
+        {
+            Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Kept in memory; saved with the next change.
+        }
     }
 
     /// <summary>
     /// If a profile is applied in the hosts file, makes it the selected one, because the
     /// selection is locked to the applied profile.
     /// </summary>
-    private void FollowAppliedProfile()
+    private void FollowAppliedProfile(int managedCount)
     {
-        try
-        {
-            Guid? applied = Config.Hosts.LastAppliedProfileId;
-            if (applied is not Guid id || id == Config.ActiveProfileId) return;
-            if (Config.Profiles.All(p => p.Id != id)) return;
-            if (_hosts.Inspect().Analysis.ManagedMappings.Count == 0) return;
-            Profiles.SetActive(id);
-            ReloadWorking();
-            Save();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The hosts file could not be read; the status shown to the user reports that.
-        }
+        Guid? applied = Config.Hosts.LastAppliedProfileId;
+        if (applied is not Guid id || id == Config.ActiveProfileId) return;
+        if (Config.Profiles.All(p => p.Id != id)) return;
+        if (managedCount == 0) return;
+        Profiles.SetActive(id);
+        ReloadWorking();
+        TrySave();
     }
 
     public ConfigurationStore Store { get; }
@@ -110,7 +203,7 @@ public sealed class KiitouSession
     public bool HasUnsavedChanges =>
         !SelectionEditor.AreEquivalent(Working.Selections, Profiles.Active.Selections);
 
-    public void Save() => Store.Save(Config);
+    public void Save() => _persist(Config);
 
     // ---- Websites and addresses (saved immediately) ------------------------------------
 
@@ -215,8 +308,7 @@ public sealed class KiitouSession
     public HostsOperationResult Apply(HostsApplyPreview preview)
     {
         HostsOperationResult result = _hosts.Apply(preview);
-        if (result.Succeeded) RecordWrite(result, Config.ActiveProfileId);
-        return result;
+        return result.Wrote ? RecordWrite(result, Config.ActiveProfileId, preview.Desired, "apply") : result;
     }
 
     /// <summary>
@@ -226,53 +318,82 @@ public sealed class KiitouSession
     public HostsOperationResult RemoveAllMappings()
     {
         HostsOperationResult result = _hosts.Apply(_hosts.Preview([], Config.Hosts.LastWrittenSha256));
-        if (result.Succeeded) RecordWrite(result, null);
-        return result;
+        return result.Wrote ? RecordWrite(result, null, [], "disable") : result;
     }
 
     public HostsOperationResult Restore(string backupPath)
     {
         HostsOperationResult result = _hosts.Restore(backupPath);
-        if (!result.Succeeded) return result;
+        if (!result.Wrote) return result;
 
-        // If the restored file holds exactly a saved profile's mappings, that profile is applied again.
-        IReadOnlyList<HostsMapping> restored = _hosts.Inspect().Analysis.ManagedMappings;
-        MappingProfile? match = restored.Count == 0
-            ? null
-            : Config.Profiles.OrderByDescending(p => p.Id == Config.ActiveProfileId)
-                .FirstOrDefault(p => Profiles.BuildMappings(p.Id).SequenceEqual(restored));
+        // If the restored file holds exactly one saved profile's mappings, that profile is applied
+        // again. Several equal profiles that cannot be told apart are left unassociated.
+        IReadOnlyList<HostsMapping> restored;
+        try
+        {
+            restored = _hosts.Inspect().Analysis.ManagedMappings;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return RecordWrite(result with { Outcome = HostsWriteOutcome.WrittenUnverified }, null, null, "restore");
+        }
+        (MappingProfile? match, IReadOnlyList<string> ambiguous) = restored.Count == 0 ? (null, []) : MatchProfile(restored);
+        _ambiguousProfiles = ambiguous;
         if (match is not null && match.Id != Config.ActiveProfileId)
         {
             Profiles.SetActive(match.Id);
             ReloadWorking();
         }
-        RecordWrite(result, match?.Id);
-        return result;
+        return RecordWrite(result, match?.Id, restored, "restore");
     }
 
     public HostsStatus GetHostsStatus()
     {
         try
         {
-            IReadOnlyList<HostsMapping> desired = Profiles.BuildMappings(Config.ActiveProfileId);
-            HostsApplyPreview preview = _hosts.Preview(desired, Config.Hosts.LastWrittenSha256);
+            IReadOnlyList<HostsMapping> saved = Profiles.BuildMappings(Config.ActiveProfileId);
+            HostsApplyPreview preview = _hosts.Preview(saved, Config.Hosts.LastWrittenSha256);
             IReadOnlyList<HostsMapping> managed = preview.Analysis.ManagedMappings;
-            bool matches = managed.SequenceEqual(desired);
+            IReadOnlyList<HostsMapping>? baseline = Config.Hosts.LastAppliedMappings;
+            IReadOnlyList<HostsMapping> working = Working.BuildMappings();
 
             ApplyState state;
             if (managed.Count == 0) state = ApplyState.NothingApplied;
             else if (Config.Hosts.LastAppliedProfileId != Config.ActiveProfileId) state = ApplyState.UnknownMappings;
-            else state = managed.SequenceEqual(Working.BuildMappings()) ? ApplyState.Active : ApplyState.ChangesPending;
+            else if (baseline is null)
+                // No record of what was applied yet (settings from before 0.9.6): compare with the screen.
+                state = managed.SequenceEqual(working) ? ApplyState.Active : ApplyState.ChangesPending;
+            else
+            {
+                bool changedOutside = !managed.SequenceEqual(baseline);
+                bool changedByUser = !working.SequenceEqual(baseline);
+                state = (changedOutside, changedByUser) switch
+                {
+                    (false, false) => ApplyState.Active,
+                    (false, true) => ApplyState.ChangesPending,
+                    (true, false) => ApplyState.ExternallyModified,
+                    _ => managed.SequenceEqual(working) ? ApplyState.Active : ApplyState.ReviewChanges
+                };
+            }
 
             return new HostsStatus(
-                managed.Count, matches, preview.ExternalEditDetected,
-                preview.Analysis.BlockDamaged, preview.Conflicts, null, state);
+                managed.Count, managed.SequenceEqual(saved), preview.ExternalEditDetected,
+                preview.Analysis.BlockDamaged, preview.Conflicts, null, state)
+            {
+                ManagedMappings = managed,
+                MappingsRemovedExternally = managed.Count == 0 && baseline is { Count: > 0 },
+                AmbiguousProfiles = managed.Count == 0 ? [] : _ambiguousProfiles
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new HostsStatus(0, false, false, false, [], ex.Message);
+            // Unknown is not the same as empty: nothing is offered until the file can be read.
+            return new HostsStatus(0, false, false, false, [], ex.Message, ApplyState.Unavailable);
         }
     }
+
+    /// <summary>Kiitou's mappings as last applied, or null when Kiitou has no record of them.</summary>
+    public IReadOnlyList<HostsMapping>? LastAppliedMappings => Config.Hosts.LastAppliedMappings;
 
     /// <summary>The current hosts file text, for display only.</summary>
     public string ReadHostsText() => _hosts.Inspect().Snapshot.Text;
@@ -296,11 +417,14 @@ public sealed class KiitouSession
         WebsiteEntry website = Catalog.Get(websiteId);
         AddressCandidate address = website.Addresses.FirstOrDefault(a => a.Id == addressId)
             ?? throw new CatalogException("That address no longer exists.");
+        string? proxyAtStart = _proxy()?.ToString();
         PublicLocation? origin = await GetOriginAsync(cancellationToken).ConfigureAwait(false);
         AddressAssessment assessment = await _verification
             .VerifyAsync(website, address, knownDns, cancellationToken).ConfigureAwait(false);
 
-        assessment.ThroughProxy = _proxy() is not null;
+        // The tester recorded the proxy it actually connected through. A location found for a
+        // different proxy (the setting changed during the test) is not attached to this result.
+        if (proxyAtStart != assessment.ProxyEndpoint) origin = null;
         assessment.TestedFromIp = origin?.IpAddress;
         assessment.TestedFromCountry = origin?.CountryName;
         Save();
@@ -421,12 +545,29 @@ public sealed class KiitouSession
     private void ReloadWorking() =>
         Working = new SelectionEditor(Config, SelectionEditor.Copy(Profiles.Active.Selections));
 
-    private void RecordWrite(HostsOperationResult result, Guid? appliedProfileId)
+    /// <summary>
+    /// Records what a hosts operation left in the file. The hosts file has already changed, so a
+    /// record that cannot be saved is reported on the result instead of being thrown as if
+    /// nothing had happened. Startup reconciliation repairs the record later where it can.
+    /// </summary>
+    private HostsOperationResult RecordWrite(
+        HostsOperationResult result, Guid? appliedProfileId, IReadOnlyList<HostsMapping>? mappings, string operation)
     {
         Config.Hosts.LastWrittenSha256 = result.NewSha256;
         Config.Hosts.LastAppliedUtc = _utcNow();
         Config.Hosts.LastAppliedProfileId = appliedProfileId;
-        Save();
+        Config.Hosts.LastAppliedMappings = mappings is null ? null : [.. mappings];
+        Config.Hosts.LastOperation = operation;
+        if (operation != "restore") _ambiguousProfiles = [];
+        try
+        {
+            Save();
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return result with { RecordError = ex.Message };
+        }
     }
 
     private void Saved(Action change)
