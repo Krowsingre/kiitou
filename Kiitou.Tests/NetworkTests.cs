@@ -91,7 +91,7 @@ public class NetworkTests
     /// <summary>A tiny DNS server on the loopback address that answers with canned records.</summary>
     private sealed class FakeDnsServer : IDisposable
     {
-        private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly UdpClient _udp;
         private readonly TcpListener _tcp;
         private readonly CancellationTokenSource _stop = new();
         public int Port { get; }
@@ -103,9 +103,25 @@ public class NetworkTests
 
         public FakeDnsServer()
         {
-            Port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
-            _tcp = new TcpListener(IPAddress.Loopback, Port);
-            _tcp.Start();
+            // The resolver uses one port for UDP and TCP. A port free for UDP can be reserved for TCP
+            // by Windows, so take the TCP port first and try again until UDP gets the same one.
+            for (int attempt = 0; ; attempt++)
+            {
+                var tcp = new TcpListener(IPAddress.Loopback, 0);
+                tcp.Start();
+                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                try
+                {
+                    _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+                    _tcp = tcp;
+                    Port = port;
+                    break;
+                }
+                catch (SocketException) when (attempt < 20)
+                {
+                    tcp.Stop();
+                }
+            }
             _ = Task.Run(ServeUdpAsync);
             _ = Task.Run(ServeTcpAsync);
         }
