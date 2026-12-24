@@ -14,6 +14,9 @@ public partial class App : Application
     private const string LayoutCheckSwitch = "--layout-check";
     private const string UninstallCleanupSwitch = "--uninstall-cleanup";
 
+    /// <summary>Held for as long as this copy of Kiitou runs; while held, other copies only bring this one forward.</summary>
+    private static SingleInstance? _instance;
+
     private void Application_Startup(object sender, StartupEventArgs e)
     {
         // Elevated helper mode: perform the one requested hosts-file write and exit without any UI.
@@ -73,6 +76,16 @@ public partial class App : Application
             return;
         }
 
+        // Only one Kiitou at a time, so two copies can never overwrite each other's settings.
+        // Opening Kiitou again brings the running copy forward, even from the system tray.
+        _instance = SingleInstance.TryClaim(() => Dispatcher.InvokeAsync(() => (MainWindow as MainWindow)?.BringToFront()));
+        if (_instance is null)
+        {
+            Shutdown(0);
+            return;
+        }
+        Exit += (_, _) => _instance?.Dispose();
+
         DispatcherUnhandledException += (_, args) =>
         {
             MessageBox.Show(
@@ -127,6 +140,27 @@ public partial class App : Application
                 "Kiitou startup error", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    /// <summary>Starts Kiitou afresh, for example after its settings were restored.</summary>
+    public static void Restart()
+    {
+        string? self = Environment.ProcessPath;
+        // Free the one-copy lock first, or the new copy would only bring this one forward.
+        _instance?.Dispose();
+        _instance = null;
+        if (!string.IsNullOrEmpty(self))
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(self) { UseShellExecute = false })?.Dispose();
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                MessageBox.Show("Kiitou could not restart itself. Please open it again.", "Kiitou", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        Current.Shutdown();
     }
 
     /// <summary>

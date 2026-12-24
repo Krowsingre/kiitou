@@ -130,6 +130,93 @@ public class DataSafetyTests
     }
 
     [Fact]
+    public void CopiesBeforeDeletingAreDescribedAndKeptApartFromUpdateCopies()
+    {
+        using var dir = new TempDirectory();
+        ConfigurationStore store = StoreIn(dir);
+        store.Load();
+        store.CreateSafetyCopy("before-0.9.4");
+        for (int i = 0; i < ConfigurationStore.ActionCopiesKept + 5; i++)
+            store.CreateSafetyCopy(ConfigurationStore.ActionReason, $"Before deleting the website site{i}.example");
+
+        IReadOnlyList<SafetyCopy> copies = store.ListSafetyCopies();
+        Assert.Equal(ConfigurationStore.ActionCopiesKept + 1, copies.Count);
+        Assert.Equal($"Before deleting the website site{ConfigurationStore.ActionCopiesKept + 4}.example", copies[0].Description);
+        Assert.Contains(copies, c => c.Description == "Before updating to Kiitou 0.9.4");
+        Assert.Equal(copies.Count, Directory.GetFiles(Path.Combine(dir.Path, ConfigurationStore.SafetyCopyFolder), "*.txt").Length + 1);
+        Assert.All(copies, c => Assert.True(Math.Abs((DateTime.UtcNow - c.CreatedUtc).TotalMinutes) < 5));
+    }
+
+    [Fact]
+    public void RestoringPutsBackTheCopyAndSavesTheCurrentSettingsFirst()
+    {
+        using var dir = new TempDirectory();
+        ConfigurationStore store = StoreIn(dir);
+        AppConfiguration config = store.Load();
+        new WebsiteCatalog(config).AddWebsite("kept.example");
+        store.Save(config);
+        store.CreateSafetyCopy(ConfigurationStore.ActionReason, "Before deleting the website kept.example");
+        config.Websites.Clear();
+        store.Save(config);
+        SafetyCopy before = Assert.Single(store.ListSafetyCopies());
+
+        store.RestoreSafetyCopy(before);
+
+        Assert.Equal("kept.example", Assert.Single(StoreIn(dir).Load().Websites).Hostname);
+        SafetyCopy undo = store.ListSafetyCopies()[0];
+        Assert.StartsWith("Before restoring the copy from", undo.Description);
+        Assert.Empty(System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(undo.Path))!["Websites"]!.AsArray());
+    }
+
+    [Fact]
+    public void ADamagedCopyOrAFileFromElsewhereIsNotRestored()
+    {
+        using var dir = new TempDirectory();
+        ConfigurationStore store = StoreIn(dir);
+        store.Load();
+        string good = File.ReadAllText(dir.File("config.json"));
+        string copyPath = store.CreateSafetyCopy(ConfigurationStore.ActionReason, "Before something")!;
+        File.WriteAllText(copyPath, "{ damaged");
+        File.WriteAllText(dir.File("elsewhere.json"), good);
+
+        Assert.Throws<InvalidDataException>(() => store.RestoreSafetyCopy(store.ListSafetyCopies()[0]));
+        Assert.Throws<InvalidDataException>(() => store.RestoreSafetyCopy(new SafetyCopy(dir.File("elsewhere.json"), DateTime.UtcNow, "x")));
+        Assert.Equal(good, File.ReadAllText(dir.File("config.json")));
+    }
+
+    [Fact]
+    public void DeletingAndImportingTakeACopyFirst()
+    {
+        using var dir = new TempDirectory();
+        File.WriteAllText(dir.File("hosts"), "");
+        var store = new ConfigurationStore(new StoragePaths(dir.Path, dir.Path, false));
+        var hostsFile = new HostsFileService(dir.File("hosts"));
+        var hosts = new HostsApplyService(hostsFile, new HostsBackupStore(Path.Combine(dir.Path, "backups")), new DirectHostsWriter(hostsFile, () => true));
+        var session = new KiitouSession(store, store.Load(), hosts, new FixedDns(), new PassingTester());
+        WebsiteEntry site = session.AddWebsite("example.com");
+        AddressCandidate address = session.AddAddress(site.Id, "93.184.216.34");
+        MappingProfile extra = session.CreateProfile("Travel");
+        string export = session.ExportProfile(extra.Id);
+
+        session.RemoveAddress(site.Id, address.Id);
+        session.RemoveWebsite(site.Id);
+        session.DeleteProfile(extra.Id);
+        session.ImportProfile(export);
+
+        Assert.Equal(new[]
+        {
+            "Before importing a profile",
+            "Before deleting the profile Travel",
+            "Before deleting the website example.com",
+            "Before deleting 93.184.216.34 from example.com"
+        }, store.ListSafetyCopies().Select(c => c.Description).ToArray());
+
+        // The copy from before the website was deleted still has it.
+        SafetyCopy beforeDelete = store.ListSafetyCopies().Single(c => c.Description == "Before deleting the website example.com");
+        Assert.Contains("example.com", File.ReadAllText(beforeDelete.Path));
+    }
+
+    [Fact]
     public void UpdateLeftoversAreCleanedUp()
     {
         using var dir = new TempDirectory();

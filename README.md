@@ -66,7 +66,7 @@ Kiitou is provided as is, without warranty of any kind. You use it at your own r
 
 Settings, profiles, the test log and hosts-file backups are in `%LOCALAPPDATA%\Kiitou`,
 separate from the program, so updates keep them. A copy of the settings is saved before every
-update. Uninstalling (from Windows or Settings > About) asks whether to delete them too.
+update and before anything that removes data, and Settings > About > Restore Settings puts one back. Uninstalling (from Windows or Settings > About) asks whether to delete them too.
 
 ## Build
 

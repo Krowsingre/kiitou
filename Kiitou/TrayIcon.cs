@@ -54,9 +54,13 @@ public sealed class TrayIcon : IDisposable
 
     private void Restore()
     {
-        _window.Show();
-        if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
-        _window.Activate();
+        if (_window is MainWindow main) main.BringToFront();
+        else
+        {
+            _window.Show();
+            if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
+            _window.Activate();
+        }
     }
 
     public void Dispose()

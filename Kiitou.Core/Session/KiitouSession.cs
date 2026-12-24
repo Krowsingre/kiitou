@@ -120,6 +120,7 @@ public sealed class KiitouSession
 
     public void RemoveWebsite(Guid websiteId) => Saved(() =>
     {
+        SaveSafetyCopy($"Before deleting the website {Catalog.Get(websiteId).Hostname}");
         Catalog.RemoveWebsite(websiteId);
         Working.Prune();
     });
@@ -134,6 +135,9 @@ public sealed class KiitouSession
 
     public void RemoveAddress(Guid websiteId, Guid addressId) => Saved(() =>
     {
+        WebsiteEntry website = Catalog.Get(websiteId);
+        string ip = website.Addresses.FirstOrDefault(a => a.Id == addressId)?.IpAddress ?? "an address";
+        SaveSafetyCopy($"Before deleting {ip} from {website.Hostname}");
         Catalog.RemoveAddress(websiteId, addressId);
         Working.Prune();
     });
@@ -173,13 +177,34 @@ public sealed class KiitouSession
         if (profileId == Config.ActiveProfileId && GetHostsStatus().ProfileLocked)
             throw new CatalogException($"\"{Profiles.Active.Name}\" is applied. Disable it before deleting it.");
         bool wasActive = Config.ActiveProfileId == profileId;
+        if (Config.Profiles.Count > 1) SaveSafetyCopy($"Before deleting the profile {Profiles.Get(profileId).Name}");
         Profiles.Delete(profileId);
         if (wasActive) ReloadWorking();
     });
 
     public string ExportProfile(Guid profileId) => ProfileTransfer.ExportProfile(Config, profileId, _utcNow());
 
-    public ImportSummary ImportProfile(string json) => Saved(() => ProfileTransfer.ImportProfile(Config, json, _utcNow()));
+    public ImportSummary ImportProfile(string json) => Saved(() =>
+    {
+        SaveSafetyCopy("Before importing a profile");
+        return ProfileTransfer.ImportProfile(Config, json, _utcNow());
+    });
+
+    /// <summary>
+    /// Saves a copy of the settings before something removes or replaces data, so it can be put
+    /// back from Settings. A copy that cannot be made never stops the change itself.
+    /// </summary>
+    private void SaveSafetyCopy(string description)
+    {
+        try
+        {
+            Store.CreateSafetyCopy(ConfigurationStore.ActionReason, description);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The change goes ahead; there is simply no copy of the moment before it.
+        }
+    }
 
     // ---- Hosts file --------------------------------------------------------------------
 

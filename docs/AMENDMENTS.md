@@ -120,6 +120,20 @@ the pass audits, **this file wins**.
 ### Renamed page (approved 2026-11-18, Kiitou 0.9.3)
 - **"Discovery & Test" is now "Inspector".** Websites and Inspector stay separate pages.
 
+### Only one copy at a time (approved 2026-12-24)
+- Kiitou runs as a single copy per Windows account. Opening it again brings the running copy
+  forward, including when it is minimized or hidden in the system tray, so two copies can never
+  overwrite each other's settings. The update window and the uninstaller's clean-up run
+  separately and are not blocked.
+
+### Safety copies before changes, and Restore Settings (approved 2026-12-24)
+- Instead of a daily copy: a described **safety copy of the settings is saved right before**
+  deleting a website, an address or a profile, and before importing a profile. The newest 20 of
+  these are kept, separately from the 10 kept from before updates and format conversions.
+- **Settings > About > Restore Settings…** lists every saved copy with when and why it was made.
+  Restoring checks the copy first, saves the current settings as a copy of their own (so a
+  restore can be undone), and restarts Kiitou. The hosts file is not changed.
+
 ### Not verified
 - AbuseIPDB and VirusTotal were tested only against simulated replies; no account was available.
 - Auto mode following a live change of the Windows setting was not exercised on the build runner.
