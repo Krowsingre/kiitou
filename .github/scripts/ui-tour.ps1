@@ -192,6 +192,13 @@ function Find-ById($process, [string]$automationId) {
     return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
+# The window re-reads the hosts file when another page is shown; selecting the page already
+# shown does nothing, so go to another page and back.
+function Refresh-View($process) {
+    Select-Nav $process "NavWebsites"
+    Select-Nav $process "NavHome"
+}
+
 function Find-ByName($process, [string]$name) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
     $condition = New-Object System.Windows.Automation.PropertyCondition(
@@ -589,20 +596,20 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     # A line Kiitou didn't write maps the same hostname elsewhere: still applied, but amber.
     $applied = Get-HostsText
     Set-HostsText ($applied.TrimEnd("`r", "`n") + "`r`n203.0.113.50 media.example.com`r`n")
-    Select-Nav $p "NavHome"
+    Refresh-View $p
     $conflictBadge = "Profile Active $([char]0x00B7) Conflict"
     Wait-Until { (Get-Badge) -eq $conflictBadge } "the badge '$conflictBadge'" $p
     if ((Get-Button $p) -ne "Disable Profile") { throw "A conflict must not change the button, saw '$(Get-Button $p)'" }
     Save-Shot $p "e2e-1d-conflict"
     Set-HostsText $applied
-    Select-Nav $p "NavHome"
+    Refresh-View $p
     Wait-Until { (Get-Badge) -eq "Profile Active" } "the badge 'Profile Active' once the conflict is gone" $p
     Write-Host "  conflicting line shown as '$conflictBadge'"
 
     # The hosts file can't be read: nothing is offered and the profile stays locked.
     $lock = [System.IO.File]::Open($hostsPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     try {
-        Select-Nav $p "NavHome"
+        Refresh-View $p
         Wait-Until { (Get-Badge) -eq "Hosts File Unavailable" } "the badge 'Hosts File Unavailable'" $p
         if ((Find-ById $p "ApplyButton").Current.IsEnabled) { throw "The header button must be disabled while the hosts file can't be read" }
         if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while the hosts file can't be read" }
@@ -610,7 +617,7 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     } finally {
         $lock.Dispose()
     }
-    Select-Nav $p "NavHome"
+    Refresh-View $p
     Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' once the file is readable again" $p
     Write-Host "  unreadable hosts file shown as 'Hosts File Unavailable' with the button disabled"
 
