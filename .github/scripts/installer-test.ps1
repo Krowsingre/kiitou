@@ -277,7 +277,15 @@ Wait-Until { Test-Path (Join-Path $logs 'uninstall.log') } "the uninstall log" 3
 Assert-CleanLog 'uninstall.log' "Uninstall"
 if (Test-Path $shortcut) { throw "The Start menu shortcut was left behind" }
 if (-not (Test-Path $config)) { throw "A quiet uninstall removed the user's settings; it should keep them" }
-if (Test-Path (Join-Path ([System.IO.Path]::GetTempPath()) "Kiitou-update")) { throw "The uninstaller left the update folder behind" }
+$leftover = Join-Path ([System.IO.Path]::GetTempPath()) "Kiitou-update"
+$deadline = (Get-Date).AddSeconds(30)
+while ((Test-Path $leftover) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+if (Test-Path $leftover) {
+    Write-Host "---- Left in $leftover ----"
+    Get-ChildItem $leftover -Force | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+    Show-Diagnostics "uninstall"
+    throw "The uninstaller left the update folder behind"
+}
 Write-Host "  program removed; settings kept (a quiet uninstall never asks, so it keeps them)"
 
 Remove-Item $dataDir -Recurse -Force -ErrorAction SilentlyContinue
