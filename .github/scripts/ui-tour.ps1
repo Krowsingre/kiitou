@@ -17,6 +17,9 @@ public static class KiitouTourNative {
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     public static void LeftDown() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
     public static void LeftUp() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
 
@@ -264,6 +267,51 @@ $p = Start-Kiitou
 $order = Get-NavOrder $p
 if ($order[0] -ne "NavSettings") { throw "The menu order was not kept after restarting (order: $($order -join ', '))" }
 Write-Host "  Settings dragged to the top; order saved and kept after a restart"
+Stop-Kiitou $p
+Write-Config "purple" "dark" $false
+$p = Start-Kiitou
+
+Write-Host "== Only one copy of Kiitou"
+function Test-SecondCopy($first, [string]$situation) {
+    $second = Start-Process $exeCopy -PassThru
+    if (-not $second.WaitForExit(30000)) { $second.Kill(); throw "A second copy kept running ($situation)" }
+    if ($second.ExitCode -ne 0) { throw "The second copy ended with exit code $($second.ExitCode) ($situation)" }
+    $first.Refresh()
+    if ($first.HasExited) { throw "The running copy closed when a second was started ($situation)" }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 10) {
+        if ([KiitouTourNative]::IsWindowVisible($first.MainWindowHandle) -and -not [KiitouTourNative]::IsIconic($first.MainWindowHandle)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not [KiitouTourNative]::IsWindowVisible($first.MainWindowHandle) -or [KiitouTourNative]::IsIconic($first.MainWindowHandle)) {
+        Save-Shot $first "failure"
+        throw "The running copy was not brought forward ($situation)"
+    }
+    $copies = @(Get-Process Kiitou -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $first.Id -and -not $_.HasExited })
+    if ($copies.Count -ne 0) { throw "More than one Kiitou is running ($situation)" }
+}
+Test-SecondCopy $p "while Kiitou is open"
+[void][KiitouTourNative]::ShowWindow($p.MainWindowHandle, 6)
+Start-Sleep -Milliseconds 600
+if (-not [KiitouTourNative]::IsIconic($p.MainWindowHandle)) { throw "Kiitou could not be minimized for the test" }
+Test-SecondCopy $p "while Kiitou is minimized"
+Write-Host "  a second copy closes at once and brings the running one forward, also when it is minimized"
+Stop-Kiitou $p
+
+Write-Config "purple" "dark" $true
+$p = Start-Kiitou
+$handle = $p.MainWindowHandle
+[void][KiitouTourNative]::ShowWindow($handle, 6)
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+while ($sw.Elapsed.TotalSeconds -lt 10 -and [KiitouTourNative]::IsWindowVisible($handle)) { Start-Sleep -Milliseconds 200 }
+if ([KiitouTourNative]::IsWindowVisible($handle)) { throw "With the tray option on, minimizing should hide Kiitou in the system tray" }
+$second = Start-Process $exeCopy -PassThru
+if (-not $second.WaitForExit(30000)) { $second.Kill(); throw "A second copy kept running (Kiitou in the system tray)" }
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+while ($sw.Elapsed.TotalSeconds -lt 10 -and -not [KiitouTourNative]::IsWindowVisible($handle)) { Start-Sleep -Milliseconds 200 }
+if (-not [KiitouTourNative]::IsWindowVisible($handle) -or [KiitouTourNative]::IsIconic($handle)) { Save-Shot $p "failure"; throw "Kiitou was not brought back from the system tray" }
+Save-Shot $p "single-instance-from-tray"
+Write-Host "  opening Kiitou again brings it back from the system tray"
 Stop-Kiitou $p
 Write-Config "purple" "dark" $false
 $p = Start-Kiitou

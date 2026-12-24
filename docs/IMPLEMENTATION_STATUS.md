@@ -61,7 +61,6 @@ functions. They are listed in `AMENDMENTS.md`, which overrides the earlier docum
 
 ## Open decisions for the user
 - **No backup of `config.json`** is kept when it is saved (hosts-file backups are kept).
-- **No single-instance guard.** Two copies running at once can overwrite each other's settings.
 - **Update-signing key.** The private key must be added as the `KIITOU_UPDATE_SIGNING_KEY`
   secret by the user (`RELEASING.md`). Until then releases carry no update information.
 - **Code signing.** Unsigned; SmartScreen will warn.

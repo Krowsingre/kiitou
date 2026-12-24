@@ -654,6 +654,21 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
+    /// <summary>
+    /// Shows the window in front of everything: from the system tray, from the taskbar when
+    /// minimized, or from behind other windows. Used when Kiitou is opened while already running.
+    /// </summary>
+    public void BringToFront()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        // Raising and lowering Topmost reliably lifts the window above others on every Windows version.
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
     private void ApplyTitleBar()
     {
         IntPtr handle = new WindowInteropHelper(this).Handle;

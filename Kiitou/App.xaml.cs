@@ -14,6 +14,9 @@ public partial class App : Application
     private const string LayoutCheckSwitch = "--layout-check";
     private const string UninstallCleanupSwitch = "--uninstall-cleanup";
 
+    /// <summary>Held for as long as this copy of Kiitou runs; while held, other copies only bring this one forward.</summary>
+    private static SingleInstance? _instance;
+
     private void Application_Startup(object sender, StartupEventArgs e)
     {
         // Elevated helper mode: perform the one requested hosts-file write and exit without any UI.
@@ -72,6 +75,16 @@ public partial class App : Application
             Shutdown(RunUninstallCleanup());
             return;
         }
+
+        // Only one Kiitou at a time, so two copies can never overwrite each other's settings.
+        // Opening Kiitou again brings the running copy forward, even from the system tray.
+        _instance = SingleInstance.TryClaim(() => Dispatcher.InvokeAsync(() => (MainWindow as MainWindow)?.BringToFront()));
+        if (_instance is null)
+        {
+            Shutdown(0);
+            return;
+        }
+        Exit += (_, _) => _instance?.Dispose();
 
         DispatcherUnhandledException += (_, args) =>
         {
