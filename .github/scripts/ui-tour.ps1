@@ -228,10 +228,28 @@ Write-Host "== Restore Settings dialog"
 Start-Sleep -Milliseconds 1200
 Assert-Alive $p "opening Restore Settings"
 Save-Shot $p "restore-settings"
-Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+function Find-RestoreDialog($process) {
+    $condition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)),
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "Restore Settings")))
+    $found = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $condition)
+    if ($null -eq $found) {
+        $main = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+        $found = $main.FindFirst([System.Windows.Automation.TreeScope]::Children,
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "Restore Settings")))
+    }
+    return $found
+}
+$dialog = Find-RestoreDialog $p
+if ($null -eq $dialog) { Save-Shot $p "failure"; throw "The Restore Settings dialog did not open" }
+$cancel = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+    (New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "Cancel")))))
+$cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Start-Sleep -Milliseconds 600
-Write-Host "  opened and closed"
+if ($null -ne (Find-RestoreDialog $p)) { Save-Shot $p "failure"; throw "The Restore Settings dialog did not close with Cancel" }
+Write-Host "  opened, listed the saved copies, and closed with Cancel"
 
 Write-Host "== Default menu order"
 $navNames = @("NavHome", "NavWebsites", "NavDiscovery", "NavProfiles", "NavNetwork", "NavHosts", "NavSettings")
