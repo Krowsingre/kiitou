@@ -212,6 +212,34 @@ function Select-Filter($process, [string]$name) {
     Start-Sleep -Milliseconds 600
 }
 
+# Finds one of Kiitou's own windows (not a message box) with the given title.
+function Find-Window($process, [string]$title, [int]$seconds = 20) {
+    $byName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $title)
+    $isWindow = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+    $ofProcess = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+        $main = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+        $found = $main.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.AndCondition($byName, $isWindow)))
+        if ($null -eq $found) {
+            $found = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,
+                (New-Object System.Windows.Automation.AndCondition($byName, $isWindow, $ofProcess)))
+        }
+        if ($null -ne $found) { return $found }
+        Start-Sleep -Milliseconds 300
+    }
+    Save-Shot $process "failure"
+    throw "The '$title' window did not appear"
+}
+
+function Invoke-InWindow($window, [string]$name) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $button = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $button) { throw "The window has no '$name' button" }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 function Assert-Alive($process, [string]$after) {
     $process.Refresh()
     if ($process.HasExited) { throw "Kiitou exited after: $after (exit code $($process.ExitCode))" }
@@ -494,6 +522,8 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     $hostsPath = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
     function Get-HostsText { [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($hostsPath)) }
     function Get-ManagedCount { @(Select-String -Path $hostsPath -Pattern "# Kiitou$").Count }
+    function Set-HostsText([string]$text) { [System.IO.File]::WriteAllBytes($hostsPath, [System.Text.Encoding]::GetEncoding(28591).GetBytes($text)) }
+    function Get-Badge { (Find-ById $p "StateText").Current.Name }
     $hostsBefore = Get-HostsText
     if ((Get-ManagedCount) -ne 0) { throw "The runner's hosts file already contains Kiitou entries" }
 
@@ -531,6 +561,58 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     if (-not (Get-HostsText).StartsWith($hostsBefore.TrimEnd("`r", "`n"))) { throw "Unrelated hosts content changed while applying" }
     Save-Shot $p "e2e-1-applied"
     Write-Host "  applied through the UI: 4 mappings written, resolved by Windows, returned to Home, profile list locked"
+
+    # Kiitou's own line changed outside Kiitou, while the screen still shows the old state: the
+    # button re-reads the file first and says so instead of acting on what the screen showed.
+    $applied = Get-HostsText
+    Set-HostsText ($applied.Replace("151.101.65.69 media.example.com", "151.101.65.70 media.example.com"))
+    Invoke-Button $p "ApplyButton"
+    $notice = Click-Dialog $p "OK"
+    if ($notice -notlike "*changed since*") { throw "Expected a notice that the hosts file changed, saw: $notice" }
+    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after an outside change" $p
+    if ((Get-Badge) -ne "Profile Modified") { throw "Expected the badge 'Profile Modified', saw '$(Get-Badge)'" }
+    if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while Kiitou's lines are changed" }
+    if ((Get-ManagedCount) -ne 4) { throw "Kiitou changed the hosts file on its own after an outside change" }
+    Save-Shot $p "e2e-1b-modified"
+
+    # Reapply: the choice window shows the difference, then the saved profile is written again.
+    Invoke-Button $p "ApplyButton"
+    $choice = Find-Window $p "Kiitou"
+    Save-Shot $p "e2e-1c-reapply-choice"
+    Invoke-InWindow $choice "Reapply Profile"
+    [void](Click-Dialog $p "Yes")
+    Wait-Until { (Get-HostsText).Contains("151.101.65.69 media.example.com # Kiitou") } "the original mapping written again" $p
+    Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after reapplying" $p
+    if ((Get-Badge) -ne "Profile Active") { throw "Expected the badge 'Profile Active' after reapplying, saw '$(Get-Badge)'" }
+    Write-Host "  outside change detected on click, shown as Profile Modified, and reapplied through the choice window"
+
+    # A line Kiitou didn't write maps the same hostname elsewhere: still applied, but amber.
+    $applied = Get-HostsText
+    Set-HostsText ($applied.TrimEnd("`r", "`n") + "`r`n203.0.113.50 media.example.com`r`n")
+    Select-Nav $p "NavHome"
+    $conflictBadge = "Profile Active $([char]0x00B7) Conflict"
+    Wait-Until { (Get-Badge) -eq $conflictBadge } "the badge '$conflictBadge'" $p
+    if ((Get-Button $p) -ne "Disable Profile") { throw "A conflict must not change the button, saw '$(Get-Button $p)'" }
+    Save-Shot $p "e2e-1d-conflict"
+    Set-HostsText $applied
+    Select-Nav $p "NavHome"
+    Wait-Until { (Get-Badge) -eq "Profile Active" } "the badge 'Profile Active' once the conflict is gone" $p
+    Write-Host "  conflicting line shown as '$conflictBadge'"
+
+    # The hosts file can't be read: nothing is offered and the profile stays locked.
+    $lock = [System.IO.File]::Open($hostsPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        Select-Nav $p "NavHome"
+        Wait-Until { (Get-Badge) -eq "Hosts File Unavailable" } "the badge 'Hosts File Unavailable'" $p
+        if ((Find-ById $p "ApplyButton").Current.IsEnabled) { throw "The header button must be disabled while the hosts file can't be read" }
+        if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while the hosts file can't be read" }
+        Save-Shot $p "e2e-1e-unavailable"
+    } finally {
+        $lock.Dispose()
+    }
+    Select-Nav $p "NavHome"
+    Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' once the file is readable again" $p
+    Write-Host "  unreadable hosts file shown as 'Hosts File Unavailable' with the button disabled"
 
     Write-Host "  unexpected termination"
     $p.Kill(); [void]$p.WaitForExit(5000)
