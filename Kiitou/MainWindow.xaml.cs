@@ -685,5 +685,45 @@ public partial class MainWindow : Window
         HeaderIcon.Source = ThemeManager.LargeIcon(color);
         _tray.Update(color, _s.Config.Settings.MinimizeToTray);
         ApplyTitleBar();
+        UpdateShortcutIcons(color);
+    }
+
+    private ShortcutIcons? _shortcutIcons;
+    private bool _iconFilesWritten;
+
+    /// <summary>
+    /// The taskbar button (when pinned), the Start menu entry and the desktop shortcut are drawn by
+    /// Windows from the shortcut, so the shortcuts are pointed at the icon of the chosen color.
+    /// Runs in the background; a shortcut that cannot be changed is simply left as it is.
+    /// </summary>
+    private void UpdateShortcutIcons(string color)
+    {
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return;
+        try
+        {
+            _shortcutIcons ??= new ShortcutIcons(exe, Path.Combine(_paths.DataDirectory, "icons"));
+            if (!_iconFilesWritten)
+            {
+                _shortcutIcons.EnsureIconFiles(c => Application.GetResourceStream(ThemeManager.IconUri(c))?.Stream);
+                _iconFilesWritten = true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+        ShortcutIcons icons = _shortcutIcons;
+        Task.Run(() =>
+        {
+            try
+            {
+                icons.Apply(color);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            {
+                // The shortcuts keep their current icon.
+            }
+        });
     }
 }

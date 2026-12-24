@@ -135,6 +135,33 @@ if ((Get-FileHash $config).Hash -ne $hash) { throw "Installing over the existing
 Start-And-Close-Kiitou
 Write-Host "  reinstalled; settings untouched and Kiitou still starts"
 
+Write-Host "== The Start menu shortcut's icon follows the theme color"
+function Get-ShortcutIcon {
+    $shell = New-Object -ComObject WScript.Shell
+    return $shell.CreateShortcut($shortcut).IconLocation
+}
+function Expect-ShortcutIcon([string]$color) {
+    $expected = Join-Path $dataDir "icons\kiitou_$color.ico"
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        $location = Get-ShortcutIcon
+        if ($location -like "$expected,*") { return }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    throw "The Start menu shortcut's icon is '$location', expected $expected"
+}
+# Installing over Kiitou recreated the shortcut with the program's own icon; starting Kiitou points it back.
+Expect-ShortcutIcon "purple"
+foreach ($color in "blue", "green", "gold", "red", "silver", "teal", "purple") {
+    if (-not (Test-Path (Join-Path $dataDir "icons\kiitou_$color.ico"))) { throw "The $color icon file was not written" }
+}
+$settings = Get-Content $config -Raw | ConvertFrom-Json
+$settings.Theme.Color = "teal"
+$settings | ConvertTo-Json -Depth 20 | Set-Content $config -Encoding utf8NoBOM
+Start-And-Close-Kiitou
+Expect-ShortcutIcon "teal"
+Write-Host "  shortcut shows the teal icon after choosing teal, and points back after a reinstall"
+
 Write-Host "== Updating through the update window"
 if ($env:SIGNING_KEY) {
     $key = [System.Security.Cryptography.ECDsa]::Create()
@@ -183,6 +210,50 @@ if ($env:SIGNING_KEY) {
     $left = @(Get-ChildItem $updateFolder -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "Kiitou-updater.exe" })
     if ($left.Count -ne 0) { throw "Files from the update were not cleaned up: $($left.Name -join ', ')" }
     Write-Host "  files left by the update were cleaned up on the next start"
+
+    Write-Host "== Updating a copy that is not installed"
+    # A standalone Kiitou.exe in an ordinary folder, with no uninstaller beside it.
+    $portableDir = Join-Path ([System.IO.Path]::GetTempPath()) ("kiitou-portable-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $portableDir | Out-Null
+    $portableExe = Join-Path $portableDir "Kiitou.exe"
+    Copy-Item $exe $portableExe
+    # The "new version": the same program with a marker added at the end, so the swap can be seen.
+    $marker = [System.Text.Encoding]::ASCII.GetBytes("KIITOU-STANDALONE-UPDATE-TEST")
+    $newExe = Join-Path $updateFolder "Kiitou-new.exe"
+    [System.IO.File]::WriteAllBytes($newExe, [byte[]]([System.IO.File]::ReadAllBytes($exe) + $marker))
+    $newSignature = [Convert]::ToBase64String($key.SignData([System.IO.File]::ReadAllBytes($newExe), [System.Security.Cryptography.HashAlgorithmName]::SHA256))
+    Copy-Item $exe $updater -Force
+    [ordered]@{
+        FromVersion = $Version; ToVersion = $Version; SetupPath = $newExe; Signature = $newSignature; Portable = $true
+        TargetExe = $portableExe; DownloadFolder = $updateFolder; Left = 60; Top = 40; ThemeColor = "teal"; ThemeMode = "dark"
+    } | ConvertTo-Json | Set-Content $request -Encoding utf8NoBOM
+
+    $window = Start-Process $updater -ArgumentList "--apply-update", "`"$request`"" -PassThru
+    if (-not $window.WaitForExit(180000)) { Show-Diagnostics "standalone update"; $window.Kill(); throw "The standalone update did not finish within 3 minutes" }
+    if ($window.ExitCode -ne 0) { Show-Diagnostics "standalone update"; throw "The standalone update window ended with exit code $($window.ExitCode)" }
+    $started = $null
+    Wait-Until {
+        $script:started = Get-CimInstance Win32_Process -Filter "Name = 'Kiitou.exe'" | Where-Object { $_.ExecutablePath -like "*kiitou-portable-*\Kiitou.exe" } | Select-Object -First 1
+        $null -ne $script:started
+    } "the updated standalone Kiitou to open" 60
+    $bytes = [System.IO.File]::ReadAllBytes($portableExe)
+    $tail = [System.Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - $marker.Length, $marker.Length)
+    if ($tail -ne "KIITOU-STANDALONE-UPDATE-TEST") { throw "The standalone Kiitou.exe was not replaced with the new copy" }
+    if (Test-Path (Join-Path $portableDir "Setup.log")) { throw "The setup program ran for a standalone copy" }
+    $running = Get-Process -Id $started.ProcessId
+    Wait-Until { $running.Refresh(); $running.MainWindowHandle -ne 0 } "the standalone Kiitou window" 60
+    Start-Sleep -Seconds 2
+    [void]$running.CloseMainWindow()
+    if (-not $running.WaitForExit(10000)) { $running.Kill() }
+    if (Test-Path "$portableExe.old") { throw "The previous Kiitou.exe was not removed when the new one started" }
+    if (Test-Path (Join-Path $programDir "unins000.exe")) {
+        $installedBytes = [System.IO.File]::ReadAllBytes($exe)
+        if ([System.Text.Encoding]::ASCII.GetString($installedBytes, $installedBytes.Length - $marker.Length, $marker.Length) -eq "KIITOU-STANDALONE-UPDATE-TEST") {
+            throw "Updating the standalone copy changed the installed one"
+        }
+    }
+    Remove-Item $portableDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "  the standalone Kiitou.exe was swapped for the signed new copy in place, reopened, and the old file removed"
 } else {
     Write-Host "  skipped: the KIITOU_UPDATE_SIGNING_KEY secret is not available to this build"
 }

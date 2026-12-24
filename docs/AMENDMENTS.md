@@ -134,6 +134,23 @@ the pass audits, **this file wins**.
   Restoring checks the copy first, saves the current settings as a copy of their own (so a
   restore can be undone), and restarts Kiitou. The hosts file is not changed.
 
+### Taskbar and shortcut icons follow the theme color (approved 2026-12-24)
+- Windows draws the pinned taskbar button, the Start menu entry and the desktop shortcut from the
+  shortcut, not from Kiitou's window. Kiitou now keeps the seven colored icons in
+  `%LOCALAPPDATA%\Kiitou\icons` and points every shortcut whose target is its own Kiitou.exe at the
+  chosen color, when the color changes and at every start (a reinstall or update resets them).
+  Only the icon of those shortcuts is changed. Windows may take a moment, or a sign-out, to redraw.
+- The program file's own icon, seen when browsing its folder, stays purple: it is built into the file.
+
+### Updating a copy that is not installed (approved 2026-12-24)
+- Each release also carries a signed standalone `Kiitou-<version>.exe`, listed in `latest.json` as
+  `portable_url` and `portable_signature`.
+- A Kiitou.exe with no uninstaller beside it is treated as not installed. Its update window downloads
+  and verifies the standalone copy, waits for the old Kiitou to close, renames the old file aside,
+  puts the new one in its place (restoring the old one if that fails), and reopens it. The renamed
+  file is removed on the next start. If the folder cannot be written to, Kiitou says so and points
+  to the releases page instead.
+
 ### Not verified
 - AbuseIPDB and VirusTotal were tested only against simulated replies; no account was available.
 - Auto mode following a live change of the Windows setting was not exercised on the build runner.

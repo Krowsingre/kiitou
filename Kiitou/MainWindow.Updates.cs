@@ -25,6 +25,7 @@ public partial class MainWindow
         _updates = new UpdateService(version);
         // Files left by an earlier update (the setup program, the update window's copy) are no longer needed.
         _updates.CleanUpDownloads();
+        if (Environment.ProcessPath is { } self) UpdateService.RemovePreviousExecutable(self);
         if (_s.Config.Settings.CheckUpdates && Environment.GetEnvironmentVariable(NoUpdateCheckVariable) != "1")
             _ = CheckOnStartupAsync();
     }
@@ -115,6 +116,13 @@ public partial class MainWindow
             string? installed = Environment.ProcessPath;
             if (string.IsNullOrEmpty(installed)) throw new UpdateException("Kiitou could not find its own program file.");
 
+            // A copy that was not installed replaces its own Kiitou.exe instead of running the setup program.
+            bool portable = !UpdateService.IsInstalled(installed);
+            if (portable && !update.HasPortable)
+                throw new UpdateException("This copy of Kiitou isn't installed, and this update has no standalone copy. Download it from the releases page.");
+            if (portable && !UpdateService.CanReplace(installed))
+                throw new UpdateException($"This copy of Kiitou is in a folder it cannot change ({Path.GetDirectoryName(installed)}). Download the new version from the releases page.");
+
             // A copy of the settings, in case anything about the new version goes wrong.
             _s.Store.CreateSafetyCopy($"before-{update.Available}");
             SaveWindowPosition();
@@ -130,8 +138,10 @@ public partial class MainWindow
             {
                 FromVersion = _updates.Current.ToString(3),
                 ToVersion = update.Available!.ToString(3),
-                Url = update.Url,
-                Signature = update.Signature,
+                Url = portable ? update.PortableUrl : update.Url,
+                Signature = portable ? update.PortableSignature : update.Signature,
+                Portable = portable,
+                OldProcessId = Environment.ProcessId,
                 TargetExe = installed,
                 DownloadFolder = folder,
                 SnapshotPath = snapshot,

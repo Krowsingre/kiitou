@@ -181,6 +181,79 @@ public class UpdateTests
         Assert.Empty(Directory.GetFiles(fx.Dir.Path));
     }
 
+    private const string Portable = "https://github.com/Krowsingre/kiitou/releases/download/v0.9.1/Kiitou-0.9.1.exe";
+
+    [Fact]
+    public async Task AStandaloneCopyIsOfferedDownloadedAndVerifiedSeparately()
+    {
+        using var fx = new Fixture();
+        byte[] exe = System.Text.Encoding.UTF8.GetBytes("pretend this is the standalone Kiitou.exe " + new string('y', 4000));
+        string feed = "{\"version\":\"0.9.1\",\"url\":\"" + Setup + "\",\"signature\":\"" + fx.Sign(fx.SetupBytes) +
+                      "\",\"portable_url\":\"" + Portable + "\",\"portable_signature\":\"" + fx.Sign(exe) + "\"}";
+        fx.Web.Page(Feed, feed).Page(Setup, fx.SetupBytes).Page(Portable, exe);
+
+        UpdateInfo info = await fx.Service().CheckAsync(CancellationToken.None);
+        Assert.True(info.HasPortable);
+
+        string path = await fx.Service().DownloadAsync(info, null, CancellationToken.None, portable: true);
+        Assert.Equal(exe, File.ReadAllBytes(path));
+        Assert.EndsWith("Kiitou-0.9.1.exe", path);
+
+        // The setup program's signature does not fit the standalone file, and the other way round.
+        var swapped = info with { PortableSignature = info.Signature };
+        await Assert.ThrowsAsync<UpdateException>(() => fx.Service().DownloadAsync(swapped, null, CancellationToken.None, portable: true));
+    }
+
+    [Fact]
+    public async Task AReleaseWithoutAStandaloneCopyCannotUpdateOne()
+    {
+        using var fx = new Fixture();
+        fx.Web.Page(Feed, fx.FeedJson("0.9.1", Setup, fx.Sign(fx.SetupBytes)));
+        UpdateInfo info = await fx.Service().CheckAsync(CancellationToken.None);
+        Assert.False(info.HasPortable);
+        await Assert.ThrowsAsync<UpdateException>(() => fx.Service().DownloadAsync(info, null, CancellationToken.None, portable: true));
+    }
+
+    [Fact]
+    public void InstalledCopiesAreToldApartFromStandaloneOnes()
+    {
+        using var dir = new TempDirectory();
+        string exe = dir.File("Kiitou.exe");
+        File.WriteAllText(exe, "old");
+        Assert.False(UpdateService.IsInstalled(exe));
+        Assert.True(UpdateService.CanReplace(exe));
+        File.WriteAllText(dir.File("unins000.exe"), "");
+        Assert.True(UpdateService.IsInstalled(exe));
+    }
+
+    [Fact]
+    public void AStandaloneCopyIsReplacedAndTheOldFileRemovedLater()
+    {
+        using var dir = new TempDirectory();
+        string exe = dir.File("Kiitou.exe");
+        string fresh = dir.File("download.exe");
+        File.WriteAllText(exe, "old");
+        File.WriteAllText(fresh, "new");
+
+        UpdateService.ReplaceExecutable(exe, fresh);
+        Assert.Equal("new", File.ReadAllText(exe));
+        Assert.Equal("old", File.ReadAllText(exe + ".old"));
+
+        UpdateService.RemovePreviousExecutable(exe);
+        Assert.False(File.Exists(exe + ".old"));
+    }
+
+    [Fact]
+    public void AFailedReplacementPutsTheOldFileBack()
+    {
+        using var dir = new TempDirectory();
+        string exe = dir.File("Kiitou.exe");
+        File.WriteAllText(exe, "old");
+
+        Assert.Throws<UpdateException>(() => UpdateService.ReplaceExecutable(exe, dir.File("missing.exe")));
+        Assert.Equal("old", File.ReadAllText(exe));
+    }
+
     [Fact]
     public void TheBuiltInUpdateKeyIsAValidPublicKey()
     {
