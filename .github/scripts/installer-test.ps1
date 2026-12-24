@@ -219,6 +219,7 @@ if ($env:SIGNING_KEY) {
     Copy-Item $exe $portableExe
     # The "new version": the same program with a marker added at the end, so the swap can be seen.
     $marker = [System.Text.Encoding]::ASCII.GetBytes("KIITOU-STANDALONE-UPDATE-TEST")
+    New-Item -ItemType Directory -Force $updateFolder | Out-Null
     $newExe = Join-Path $updateFolder "Kiitou-new.exe"
     Copy-Item $exe $newExe -Force
     $append = [System.IO.File]::Open($newExe, [System.IO.FileMode]::Append)
