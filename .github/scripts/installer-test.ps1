@@ -220,7 +220,9 @@ if ($env:SIGNING_KEY) {
     # The "new version": the same program with a marker added at the end, so the swap can be seen.
     $marker = [System.Text.Encoding]::ASCII.GetBytes("KIITOU-STANDALONE-UPDATE-TEST")
     $newExe = Join-Path $updateFolder "Kiitou-new.exe"
-    [System.IO.File]::WriteAllBytes($newExe, [byte[]]([System.IO.File]::ReadAllBytes($exe) + $marker))
+    Copy-Item $exe $newExe -Force
+    $append = [System.IO.File]::Open($newExe, [System.IO.FileMode]::Append)
+    try { $append.Write($marker, 0, $marker.Length) } finally { $append.Dispose() }
     $newSignature = [Convert]::ToBase64String($key.SignData([System.IO.File]::ReadAllBytes($newExe), [System.Security.Cryptography.HashAlgorithmName]::SHA256))
     Copy-Item $exe $updater -Force
     [ordered]@{
@@ -236,9 +238,16 @@ if ($env:SIGNING_KEY) {
         $script:started = Get-CimInstance Win32_Process -Filter "Name = 'Kiitou.exe'" | Where-Object { $_.ExecutablePath -like "*kiitou-portable-*\Kiitou.exe" } | Select-Object -First 1
         $null -ne $script:started
     } "the updated standalone Kiitou to open" 60
-    $bytes = [System.IO.File]::ReadAllBytes($portableExe)
-    $tail = [System.Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - $marker.Length, $marker.Length)
-    if ($tail -ne "KIITOU-STANDALONE-UPDATE-TEST") { throw "The standalone Kiitou.exe was not replaced with the new copy" }
+    function Get-Tail([string]$file) {
+        $stream = [System.IO.File]::Open($file, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $buffer = New-Object byte[] $marker.Length
+            [void]$stream.Seek(-$marker.Length, [System.IO.SeekOrigin]::End)
+            [void]$stream.Read($buffer, 0, $buffer.Length)
+            return [System.Text.Encoding]::ASCII.GetString($buffer)
+        } finally { $stream.Dispose() }
+    }
+    if ((Get-Tail $portableExe) -ne "KIITOU-STANDALONE-UPDATE-TEST") { throw "The standalone Kiitou.exe was not replaced with the new copy" }
     if (Test-Path (Join-Path $portableDir "Setup.log")) { throw "The setup program ran for a standalone copy" }
     $running = Get-Process -Id $started.ProcessId
     Wait-Until { $running.Refresh(); $running.MainWindowHandle -ne 0 } "the standalone Kiitou window" 60
@@ -247,8 +256,7 @@ if ($env:SIGNING_KEY) {
     if (-not $running.WaitForExit(10000)) { $running.Kill() }
     if (Test-Path "$portableExe.old") { throw "The previous Kiitou.exe was not removed when the new one started" }
     if (Test-Path (Join-Path $programDir "unins000.exe")) {
-        $installedBytes = [System.IO.File]::ReadAllBytes($exe)
-        if ([System.Text.Encoding]::ASCII.GetString($installedBytes, $installedBytes.Length - $marker.Length, $marker.Length) -eq "KIITOU-STANDALONE-UPDATE-TEST") {
+        if ((Get-Tail $exe) -eq "KIITOU-STANDALONE-UPDATE-TEST") {
             throw "Updating the standalone copy changed the installed one"
         }
     }
