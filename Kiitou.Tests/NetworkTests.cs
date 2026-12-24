@@ -103,23 +103,24 @@ public class NetworkTests
 
         public FakeDnsServer()
         {
-            // The resolver uses one port for UDP and TCP. A port free for UDP can be reserved for TCP
-            // by Windows, so take the TCP port first and try again until UDP gets the same one.
+            // The resolver uses one port for UDP and TCP. Windows reserves blocks of the automatic
+            // port range separately for each, so pick ports outside it until both can be opened.
             for (int attempt = 0; ; attempt++)
             {
-                var tcp = new TcpListener(IPAddress.Loopback, 0);
-                tcp.Start();
-                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                int port = Random.Shared.Next(20000, 45000);
+                TcpListener? tcp = null;
                 try
                 {
+                    tcp = new TcpListener(IPAddress.Loopback, port);
+                    tcp.Start();
                     _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
                     _tcp = tcp;
                     Port = port;
                     break;
                 }
-                catch (SocketException) when (attempt < 20)
+                catch (SocketException) when (attempt < 200)
                 {
-                    tcp.Stop();
+                    tcp?.Stop();
                 }
             }
             _ = Task.Run(ServeUdpAsync);
