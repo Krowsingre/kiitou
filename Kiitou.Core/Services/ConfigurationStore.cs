@@ -204,6 +204,26 @@ public sealed class ConfigurationStore
         }
     }
 
+    public void Save(AppConfiguration config)
+    {
+        Validate(config);
+        Directory.CreateDirectory(Paths.DataDirectory);
+        var temp = Path.Combine(Paths.DataDirectory, $".kiitou-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, config, JsonOptions);
+                stream.Flush(true);
+            }
+            File.Move(temp, ConfigFilePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
     private static void Validate(AppConfiguration config)
     {
         if (config.SchemaVersion != AppConfiguration.CurrentSchemaVersion)
