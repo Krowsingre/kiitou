@@ -43,6 +43,10 @@ public sealed class WebsiteCatalog
         WebsiteEntry? existing = FindByHostname(normalized);
         if (existing is not null && existing.Id != websiteId)
             throw new CatalogException($"{normalized} is already in the list.");
+        if (normalized == website.Hostname) return;
+        // Every test was made against the old name (its certificate, its DNS, its reputation), so
+        // none of it says anything about the new one.
+        foreach (AddressCandidate address in website.Addresses) address.ClearAssessments();
         website.Hostname = normalized;
     }
 

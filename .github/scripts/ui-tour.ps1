@@ -247,6 +247,28 @@ function Invoke-InWindow($window, [string]$name) {
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+# All the text shown in a Kiitou window, joined: its heading and body.
+function Get-WindowText($window) {
+    $isText = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $parts = foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isText)) { $element.Current.Name }
+    return ($parts -join "`n")
+}
+
+# Answers Kiitou's choice window with the named button, waits for it to close, and returns its text.
+function Answer-Choice($process, [string]$button, [string]$shot = $null) {
+    $window = Find-Window $process "Kiitou"
+    $text = Get-WindowText $window
+    if ($shot) { Save-Shot $process $shot }
+    Invoke-InWindow $window $button
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 10) {
+        try { [void]$window.Current.Name } catch { return $text }
+        Start-Sleep -Milliseconds 200
+    }
+    return $text
+}
+
 function Assert-Alive($process, [string]$after) {
     $process.Refresh()
     if ($process.HasExited) { throw "Kiitou exited after: $after (exit code $($process.ExitCode))" }
@@ -533,6 +555,9 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     function Get-Badge { (Find-ById $p "StateText").Current.Name }
     $hostsBefore = Get-HostsText
     if ((Get-ManagedCount) -ne 0) { throw "The runner's hosts file already contains Kiitou entries" }
+    $p = $null
+    # Whatever happens below, even a failed check, the runner's hosts file is put back.
+    try {
 
     Write-Config "purple" "dark" $false
     $p = Start-Kiitou
@@ -552,7 +577,8 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     # writes the profile and returns to Home.
     Select-Nav $p "NavWebsites"
     Invoke-Button $p "ApplyButton"
-    $warning = Click-Dialog $p "Yes"
+    $warning = Answer-Choice $p "Apply Anyway" "e2e-0b-warnings"
+    if ($warning -notlike "*issues need your attention*") { throw "The warning before applying did not count the issues: $warning" }
     if ($warning -notlike "*could not be connected*" -and $warning -notlike "*failed*") { throw "The warning before applying did not mention the failed addresses: $warning" }
     if ($warning -notlike "*could not be confirmed*") { throw "The warning before applying did not mention the incomplete address: $warning" }
     Wait-Until { (Get-ManagedCount) -eq 4 } "4 managed hosts entries after applying" $p
@@ -582,12 +608,26 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     if ((Get-ManagedCount) -ne 4) { throw "Kiitou changed the hosts file on its own after an outside change" }
     Save-Shot $p "e2e-1b-modified"
 
-    # Reapply: the choice window shows the difference, then the saved profile is written again.
+    # The file changes again while the choice window is open: choosing Reapply then writes nothing.
+    $modified = Get-HostsText
     Invoke-Button $p "ApplyButton"
     $choice = Find-Window $p "Kiitou"
-    Save-Shot $p "e2e-1c-reapply-choice"
+    $changedWhileOpen = $modified.TrimEnd("`r", "`n") + "`r`n10.0.0.5 printer.lan`r`n"
+    Set-HostsText $changedWhileOpen
     Invoke-InWindow $choice "Reapply Profile"
-    [void](Click-Dialog $p "Yes")
+    $refused = Click-Dialog $p "OK"
+    if ($refused -notlike "*changed while you were reviewing*") { throw "Expected a refusal because the file changed during review, saw: $refused" }
+    if ((Get-HostsText) -cne $changedWhileOpen) { throw "Kiitou wrote the hosts file although it changed while the choice was open" }
+    Set-HostsText $modified
+    Refresh-View $p
+    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after the refused reapply" $p
+    Write-Host "  a change made while the choice window was open stopped the reapply; nothing was written"
+
+    # Reapply: the choice window shows the difference, then the saved profile is written again.
+    Invoke-Button $p "ApplyButton"
+    $difference = Answer-Choice $p "Reapply Profile" "e2e-1c-reapply-choice"
+    if ($difference -notlike "*151.101.65.70*") { throw "The choice window did not show the changed line: $difference" }
+    [void](Answer-Choice $p "Apply Anyway")
     Wait-Until { (Get-HostsText).Contains("151.101.65.69 media.example.com # Kiitou") } "the original mapping written again" $p
     Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after reapplying" $p
     if ((Get-Badge) -ne "Profile Active") { throw "Expected the badge 'Profile Active' after reapplying, saw '$(Get-Badge)'" }
@@ -657,6 +697,17 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     $backups = @(Get-ChildItem (Join-Path $data "backups") -Filter "hosts-*.bak")
     if ($backups.Count -lt 4 -or -not ($backups.Name -contains "hosts-original.bak")) { throw "Expected the original and at least three backups, found: $($backups.Name -join ', ')" }
     Write-Host "  hosts file returned to its original content; $($backups.Count) backups kept"
+    } finally {
+        if ($null -ne $p) {
+            $p.Refresh()
+            if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+        }
+        $now = Get-HostsText
+        if (-not (($now -ceq $hostsBefore) -or ($now -ceq ($hostsBefore + "`r`n")) -or ($now -ceq ($hostsBefore + "`n")))) {
+            Set-HostsText $hostsBefore
+            Write-Host "  the runner's hosts file was put back after a failure"
+        }
+    }
 } else {
     Write-Host "  skipped (not an elevated build runner)"
 }

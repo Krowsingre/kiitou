@@ -47,6 +47,13 @@ public sealed class HostsState
 
     /// <summary>"apply", "disable" or "restore": the kind of the last confirmed hosts operation.</summary>
     public string? LastOperation { get; set; }
+
+    /// <summary>
+    /// A hosts change Kiitou has started but not yet confirmed by reading the file back. Saved
+    /// before the write, so that after a crash or a failed save Kiitou can tell its own
+    /// interrupted change (the file has exactly the expected hash) from someone else's.
+    /// </summary>
+    public PendingHostsWrite? Pending { get; set; }
 }
 
 public sealed class AppSettings
@@ -140,6 +147,17 @@ public sealed class ThemeSelection
     public string Color { get; set; } = "purple";
     /// <summary>"auto" follows the Windows light/dark setting.</summary>
     public string Mode { get; set; } = "auto";
+}
+
+public sealed class PendingHostsWrite
+{
+    /// <summary>The hash the hosts file has once the change is in place.</summary>
+    public string ExpectedSha256 { get; set; } = "";
+    /// <summary>The profile being applied; null for Disable, and for Restore until matched.</summary>
+    public Guid? ProfileId { get; set; }
+    /// <summary>"apply", "disable" or "restore".</summary>
+    public string Operation { get; set; } = "";
+    public DateTime RequestedUtc { get; set; }
 }
 
 public sealed class WebsiteEntry

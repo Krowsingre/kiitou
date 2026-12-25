@@ -6,7 +6,8 @@ namespace Kiitou.Catalog;
 
 /// <summary>An enabled website that will not produce a mapping.</summary>
 /// <param name="Severity">Higher is more serious; warnings are listed worst first.</param>
-public sealed record SelectionIssue(Guid WebsiteId, string Hostname, string Message, int Severity = 50);
+public sealed record SelectionIssue(Guid WebsiteId, string Hostname, string Message, int Severity = 50,
+    ConcernKind Kind = ConcernKind.NoAddress);
 
 /// <summary>
 /// Edits one set of per-website choices: which websites are enabled and which IPv4/IPv6
@@ -89,12 +90,15 @@ public sealed class SelectionEditor
 
     public IReadOnlyList<SelectionIssue> FindIssues() => FindIssues(DateTime.UtcNow);
 
+    public IReadOnlyList<SelectionIssue> FindIssues(DateTime utcNow) => FindIssues(utcNow, null);
+
     /// <summary>
     /// Everything worth knowing before these choices are applied, worst first: enabled websites
     /// with no address, and assigned addresses that failed, were never tested, are out of date or
     /// were only tested through the proxy. Disabled websites are not mentioned. Nothing is changed.
     /// </summary>
-    public IReadOnlyList<SelectionIssue> FindIssues(DateTime utcNow)
+    /// <param name="currentProxy">The proxy tests go through now, or null; results from another proxy count as out of date.</param>
+    public IReadOnlyList<SelectionIssue> FindIssues(DateTime utcNow, string? currentProxy)
     {
         var issues = new List<SelectionIssue>();
         foreach (WebsiteEntry website in _config.Websites)
@@ -104,14 +108,14 @@ public sealed class SelectionEditor
             if (selection.SelectedIpv4Id is null && selection.SelectedIpv6Id is null)
             {
                 issues.Add(new SelectionIssue(website.Id, website.Hostname,
-                    $"{website.Hostname} is enabled but has no address assigned, so it will not be mapped.", 50));
+                    $"{website.Hostname} is enabled but has no address assigned, so it will not be mapped.", 50, ConcernKind.NoAddress));
                 continue;
             }
             foreach (AddressCandidate address in WebsiteHealth.Assigned(website, selection))
             {
-                AddressEvidence evidence = WebsiteHealth.Evaluate(address, utcNow);
-                foreach (var (severity, message) in WebsiteHealth.Concerns(evidence, website.Hostname, utcNow))
-                    issues.Add(new SelectionIssue(website.Id, website.Hostname, message, severity));
+                AddressEvidence evidence = WebsiteHealth.Evaluate(address, utcNow, currentProxy);
+                foreach (var (severity, kind, message) in WebsiteHealth.Concerns(evidence, website.Hostname, utcNow))
+                    issues.Add(new SelectionIssue(website.Id, website.Hostname, message, severity, kind));
             }
         }
         return issues.OrderByDescending(i => i.Severity).ToList();

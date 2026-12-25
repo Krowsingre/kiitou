@@ -1,7 +1,7 @@
 <Window x:Class="Kiitou.ChoiceDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Kiitou" Width="520" SizeToContent="Height" MaxHeight="560" ResizeMode="NoResize"
+        Title="Kiitou" Width="560" SizeToContent="Height" MaxHeight="560" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource Bg}" Foreground="{DynamicResource Text}"
         FontFamily="Segoe UI" FontSize="12.5" UseLayoutRounding="True">
@@ -17,6 +17,6 @@
                 <TextBlock x:Name="Body" TextWrapping="Wrap"/>
             </ScrollViewer>
         </Border>
-        <StackPanel x:Name="Buttons" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+        <WrapPanel x:Name="Buttons" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"/>
     </Grid>
 </Window>

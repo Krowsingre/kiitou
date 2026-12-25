@@ -25,7 +25,7 @@ public partial class ChoiceDialog : Window
             {
                 Content = choices[i],
                 MinWidth = 90,
-                Margin = new Thickness(i == choices.Length - 1 ? 0 : 0, 0, i == choices.Length - 1 ? 0 : 8, 0),
+                Margin = new Thickness(0, 4, i == choices.Length - 1 ? 0 : 8, 0),
                 Style = (Style)FindResource(i == 0 ? "AccentBtn" : "Btn"),
                 IsDefault = i == 0,
                 IsCancel = i == choices.Length - 1

@@ -124,10 +124,15 @@ public partial class MainWindow
             text.AppendLine($"Tested from {fromIp} \u00B7 {assessment.TestedFromCountry}" + (assessment.ThroughProxy ? ", through the test proxy" : ""));
         else if (assessment.ThroughProxy)
             text.AppendLine("Tested through the test proxy; its location was not found out.");
-        if (LegitimacyAssessor.IsStale(assessment, DateTime.UtcNow))
+        Freshness freshness = WebsiteHealth.FreshnessOf(assessment, DateTime.UtcNow);
+        if (freshness == Freshness.Unknown)
+            text.AppendLine("This result has no usable test date. Test again for a current answer.");
+        else if (freshness == Freshness.Stale)
             text.AppendLine(assessment.CertificateNotAfterUtc is DateTime expired && expired <= DateTime.UtcNow
                 ? "The certificate seen in this test has expired since. Test again for a current answer."
-                : "This result is more than 7 days old, or has no usable date. Test again for a current answer.");
+                : "This result is more than 7 days old. Test again for a current answer.");
+        else if (assessment.ThroughProxy && !string.Equals(assessment.ProxyEndpoint, _s.ProxyEndpoint, StringComparison.OrdinalIgnoreCase))
+            text.AppendLine("This result came through a different proxy from the one in use now. Test again for a current answer.");
         // The other connection's result, when there is one: a proxy result says nothing about this
         // computer's own connection, and the other way round.
         AddressAssessment? other = assessment.ThroughProxy ? candidate?.LastDirectAssessment : candidate?.LastProxyAssessment;

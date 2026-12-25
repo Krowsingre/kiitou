@@ -41,6 +41,28 @@ public sealed record AddressEvidence(
     TestContext Context)
 {
     public bool IsCurrentDirect => Freshness == Freshness.Current && Context == TestContext.Direct;
+
+    /// <summary>A proxy result from a proxy other than the one in use now (or from when one was used).</summary>
+    public bool ProxyChanged { get; init; }
+}
+
+/// <summary>What kind of concern a warning is, for counting and ordering them.</summary>
+public enum ConcernKind
+{
+    ReputationFlagged,
+    CertificateProblem,
+    NotUsable,
+    ConnectionFailed,
+    Failed,
+    HostsMarkersAltered,
+    HostsConflict,
+    HostsChangedOutside,
+    NoAddress,
+    Untested,
+    OutOfDate,
+    DateUnknown,
+    ProxyOnly,
+    Incomplete
 }
 
 /// <summary>The status shown for a whole website on Home.</summary>
@@ -115,7 +137,9 @@ public static class WebsiteHealth
         _ => AddressHealth.Untested
     };
 
-    public static AddressEvidence Evaluate(AddressCandidate address, DateTime utcNow)
+    /// <param name="currentProxy">The proxy tests go through now ("host:port"), or null for none. A
+    /// proxy result from any other proxy is evidence about that proxy only, so it counts as out of date.</param>
+    public static AddressEvidence Evaluate(AddressCandidate address, DateTime utcNow, string? currentProxy = null)
     {
         IpFamily family = IpAddressRules.FamilyOf(address.IpAddress) ?? IpFamily.IPv4;
         (AddressAssessment? assessment, TestContext context) = address.LastDirectAssessment is { } direct
@@ -127,7 +151,14 @@ public static class WebsiteHealth
                     : ((AddressAssessment?)null, TestContext.None);
         if (assessment is null || assessment.Status == VerificationStatus.NotTested)
             return new AddressEvidence(family, address.IpAddress, assessment, AddressHealth.Untested, Freshness.Unknown, TestContext.None);
-        return new AddressEvidence(family, address.IpAddress, assessment, HealthOf(assessment), FreshnessOf(assessment, utcNow), context);
+        Freshness freshness = FreshnessOf(assessment, utcNow);
+        bool proxyChanged = context == TestContext.Proxy &&
+            !string.Equals(assessment.ProxyEndpoint, currentProxy, StringComparison.OrdinalIgnoreCase);
+        if (proxyChanged && freshness == Freshness.Current) freshness = Freshness.Stale;
+        return new AddressEvidence(family, address.IpAddress, assessment, HealthOf(assessment), freshness, context)
+        {
+            ProxyChanged = proxyChanged
+        };
     }
 
     /// <summary>The addresses a selection assigns, in IPv4-then-IPv6 order.</summary>
@@ -143,8 +174,9 @@ public static class WebsiteHealth
         return assigned;
     }
 
-    public static WebsiteSummary Summarize(WebsiteEntry website, ProfileWebsiteSelection selection, DateTime utcNow) =>
-        Summarize(Assigned(website, selection).Select(a => Evaluate(a, utcNow)).ToList());
+    public static WebsiteSummary Summarize(WebsiteEntry website, ProfileWebsiteSelection selection, DateTime utcNow,
+        string? currentProxy = null) =>
+        Summarize(Assigned(website, selection).Select(a => Evaluate(a, utcNow, currentProxy)).ToList());
 
     public static WebsiteSummary Summarize(IReadOnlyList<AddressEvidence> evidence)
     {
@@ -158,13 +190,15 @@ public static class WebsiteHealth
 
         if (failed.Count > 0)
         {
+            // A failure seen only through the test proxy is labelled as such.
+            string via = failed.All(e => e.Context == TestContext.Proxy) ? " via Proxy" : "";
             string retest = failed.All(e => e.Freshness != Freshness.Current) ? " \u00B7 Retest" : "";
             if (failed.Count == evidence.Count)
-                return new WebsiteSummary(WebsiteState.Failed, "Failed" + retest, StatusTone.Danger, evidence);
+                return new WebsiteSummary(WebsiteState.Failed, "Failed" + via + retest, StatusTone.Danger, evidence);
             string families = string.Join(", ", failed.Select(e => e.Family.ToString()).Distinct());
             return working.Count > 0
-                ? new WebsiteSummary(WebsiteState.PartialFailure, $"Partial Failure ({families}){retest}", StatusTone.Danger, evidence)
-                : new WebsiteSummary(WebsiteState.Failed, $"Failed ({families}){retest}", StatusTone.Danger, evidence);
+                ? new WebsiteSummary(WebsiteState.PartialFailure, $"Partial Failure ({families}){via}{retest}", StatusTone.Danger, evidence)
+                : new WebsiteSummary(WebsiteState.Failed, $"Failed ({families}){via}{retest}", StatusTone.Danger, evidence);
         }
         if (untested.Count == evidence.Count)
             return new WebsiteSummary(WebsiteState.NotTested, "Not Tested", StatusTone.Muted, evidence);
@@ -173,6 +207,8 @@ public static class WebsiteHealth
         if (evidence.Any(e => e.Health == AddressHealth.Incomplete))
             return new WebsiteSummary(WebsiteState.VerificationIncomplete,
                 "Verification Incomplete" + (anyOld ? " \u00B7 Retest" : ""), StatusTone.Warning, evidence);
+        if (evidence.Any(e => e.Freshness == Freshness.Unknown))
+            return new WebsiteSummary(WebsiteState.RetestRecommended, "Test Date Unknown", StatusTone.Warning, evidence);
         if (anyOld)
             return new WebsiteSummary(WebsiteState.RetestRecommended, "Retest Recommended", StatusTone.Warning, evidence);
         if (evidence.Any(e => e.Context == TestContext.Proxy))
@@ -184,50 +220,54 @@ public static class WebsiteHealth
     /// Plain-language concerns about one assigned address, worst first, for the confirmation
     /// shown before applying. Worded from the structured issue codes, never from the stored text.
     /// </summary>
-    public static IEnumerable<(int Severity, string Message)> Concerns(AddressEvidence e, string hostname, DateTime utcNow)
+    public static IEnumerable<(int Severity, ConcernKind Kind, string Message)> Concerns(AddressEvidence e, string hostname, DateTime utcNow)
     {
         string who = $"{e.IpAddress} ({hostname})";
         AddressAssessment? a = e.Assessment;
         if (e.Health == AddressHealth.Untested)
         {
-            yield return (40, $"{who} has never been tested. Consider testing it in Inspector first.");
+            yield return (40, ConcernKind.Untested, $"{who} has never been tested. Consider testing it in Inspector first.");
             yield break;
         }
+        string through = e.Context == TestContext.Proxy ? " through the test proxy" : "";
         if (e.Health == AddressHealth.Failed && a is not null)
         {
-            string when = e.Freshness == Freshness.Current ? "in its last test" : $"in a test {Age(a, utcNow)}";
+            string when = (e.Freshness == Freshness.Current ? "in its last test" : $"in a test {Age(e, utcNow)}") + through;
             IReadOnlyList<AssessmentIssue> issues = a.Issues ?? [];
             if (issues.Contains(AssessmentIssue.ReputationFlagged))
-                yield return (100, $"{who} was flagged as malicious by {a.FlaggedBy ?? "a reputation service"} {when}.");
+                yield return (100, ConcernKind.ReputationFlagged, $"{who} was flagged as malicious by {a.FlaggedBy ?? "a reputation service"} {when}.");
             if (issues.Contains(AssessmentIssue.CertificateNameMismatch))
-                yield return (95, $"{who} presented a certificate that is not issued for {hostname} {when}.");
+                yield return (95, ConcernKind.CertificateProblem, $"{who} presented a certificate that is not issued for {hostname} {when}.");
             if (issues.Contains(AssessmentIssue.CertificateUntrusted) || issues.Contains(AssessmentIssue.CertificateMissing) ||
                 issues.Contains(AssessmentIssue.TlsFailed))
-                yield return (90, $"{who} did not present a trusted, valid certificate {when}.");
+                yield return (90, ConcernKind.CertificateProblem, $"{who} did not present a trusted, valid certificate {when}.");
             if (issues.Contains(AssessmentIssue.NotPublicAddress))
-                yield return (85, $"{who} is not a usable website address.");
+                yield return (85, ConcernKind.NotUsable, $"{who} is not a usable website address.");
             if (issues.Contains(AssessmentIssue.ConnectionFailed))
-                yield return (80, $"{who} could not be connected to {when}.");
+                yield return (80, ConcernKind.ConnectionFailed, $"{who} could not be connected to {when}.");
             if (issues.Contains(AssessmentIssue.NoHttpReply))
-                yield return (75, $"{who} connected but sent no web reply {when}.");
+                yield return (75, ConcernKind.ConnectionFailed, $"{who} connected but sent no web reply {when}.");
             if (issues.Count == 0)
-                yield return (70, $"{who} failed {when}.");
+                yield return (70, ConcernKind.Failed, $"{who} failed {when}.");
             yield break;
         }
         if (e.Freshness == Freshness.Unknown)
-            yield return (30, $"{who} has a test result without a usable date. Consider testing it again.");
+            yield return (30, ConcernKind.DateUnknown, $"{who} has a test result with no usable test date. Test it again.");
+        else if (e.ProxyChanged)
+            yield return (30, ConcernKind.OutOfDate, $"{who} was tested through a different proxy from the one in use now. Test it again.");
         else if (e.Freshness == Freshness.Stale && a is not null)
-            yield return (30, a.CertificateNotAfterUtc is DateTime expiry && expiry <= utcNow
+            yield return (30, ConcernKind.OutOfDate, a.CertificateNotAfterUtc is DateTime expiry && expiry <= utcNow
                 ? $"The certificate {who} presented when last tested has expired since. Consider testing it again."
-                : $"{who} was last tested {Age(a, utcNow)}. Consider testing it again.");
+                : $"{who} was last tested {Age(e, utcNow)}. Consider testing it again.");
         if (e.Context == TestContext.Proxy)
-            yield return (20, $"{who} was only tested through the test proxy, not over this computer's own connection.");
+            yield return (20, ConcernKind.ProxyOnly, $"{who} was only tested through the test proxy, not over this computer's own connection.");
         if (e.Health == AddressHealth.Incomplete)
-            yield return (10, $"{who} works, but could not be confirmed as belonging to {hostname}.");
+            yield return (10, ConcernKind.Incomplete, $"{who} works, but could not be confirmed as belonging to {hostname}{through}.");
     }
 
-    private static string Age(AddressAssessment a, DateTime utcNow)
+    private static string Age(AddressEvidence e, DateTime utcNow)
     {
+        if (e.Freshness == Freshness.Unknown || e.Assessment is not { } a) return "with no usable date";
         int days = (int)Math.Floor((utcNow - a.AssessedUtc).TotalDays);
         return days <= 0 ? "today" : days == 1 ? "1 day ago" : $"{days} days ago";
     }

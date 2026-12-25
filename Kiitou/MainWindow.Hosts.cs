@@ -37,9 +37,12 @@ public partial class MainWindow
                 ApplyState.ChangesPending => $"\"{_s.Profiles.Active.Name}\" is applied, but your changes to it are not in the hosts file yet. Use Apply Changes.",
                 ApplyState.ExternallyModified => $"Kiitou's lines for \"{_s.Profiles.Active.Name}\" were changed outside Kiitou. Use Reapply Profile to review and fix them.",
                 ApplyState.ReviewChanges => $"Kiitou's lines for \"{_s.Profiles.Active.Name}\" were changed outside Kiitou, and you have also edited the profile. Use Review Changes.",
-                ApplyState.UnknownMappings => status.AmbiguousProfiles.Count > 1
-                    ? $"They match several equal profiles ({string.Join(", ", status.AmbiguousProfiles)}) that Kiitou can't tell apart. Use Review Mappings."
-                    : "They match no saved profile. Use Review Mappings to see and remove them.",
+                ApplyState.UnknownMappings => status.MatchingProfiles.Count switch
+                {
+                    0 => "They are not a profile Kiitou recorded applying, and match no saved profile. Use Review Mappings to see and remove them.",
+                    1 => $"They match the saved profile \"{status.MatchingProfiles[0].Name}\", but Kiitou didn't record applying it. Use Review Mappings to use that profile or remove them.",
+                    _ => $"They match several saved profiles ({string.Join(", ", status.MatchingProfiles.Select(p => p.Name))}), so Kiitou can't tell which. Use Review Mappings."
+                },
                 _ => status.MappingsRemovedExternally
                     ? "No profile is applied: the mappings Kiitou applied were removed outside Kiitou."
                     : "No profile is applied."
@@ -124,10 +127,17 @@ public partial class MainWindow
             Info("There is no backup to restore yet. Kiitou makes one each time it changes the hosts file.");
             return;
         }
+        // Bound to the hosts file as it is when you agree: if it changes before the restore runs, nothing is written.
+        string? reviewed = _s.GetHostsStatus().FileSha256;
+        if (reviewed is null)
+        {
+            Warn("The hosts file can't be read right now, so Kiitou won't replace it.");
+            return;
+        }
         if (!Confirm($"Replace the Windows hosts file with this copy?\n\n{item.Name}\n\n" +
                      "The current hosts file is backed up first, so this can be undone."))
             return;
-        await RunHostsOperationAsync("Restoring the hosts file...", () => _s.Restore(path), "The hosts file was restored from the backup.");
+        await RunHostsOperationAsync("Restoring the hosts file...", () => _s.Restore(path, reviewed), "The hosts file was restored from the backup.");
     }
 
     private void OpenBackups_Click(object sender, RoutedEventArgs e)
