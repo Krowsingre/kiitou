@@ -1,285 +1,383 @@
 # Phase 2 plan: applied mapping integrity
 
-**Status:** proposal for independent audit. No production code has been written for this phase.
-**Builds on:** Phase 1, branch `phase-1-trustworthy-status` at `3caa587` (not yet merged). This plan
-assumes Phase 1 is merged first. Where Phase 1 changes after its audit, this plan is updated to match.
+**Status:** revised proposal for independent audit (revision 2). No production code has been
+written for this phase.
+**Builds on:** Phase 1, branch `phase-1-trustworthy-status`, including its remediation pass
+(commit `e0fe5a5` and later). This plan assumes Phase 1 is merged first.
 **Version when delivered:** 0.9.7.
+
+**What changed since revision 1** (after the audit of `00b1b57`):
+
+| Audit point | Revision 1 | Revision 2 |
+|---|---|---|
+| 1. DNS result order | Mapped address not first = "Unexpected" | Order is never evidence. Expected among others = **Multiple addresses** (3.2) |
+| 2. Independent categories | One badge mixing them ("· Not in Use") | Four independent categories, one summary badge "Profile Active · N issues" (3.5) |
+| 3. Result identity and expiry | Not defined | Identity key, expiry, invalidation and obsolete-result rejection (3.3) |
+| 4. Own writes | Events ignored during Kiitou's writes | Events deferred, never dropped; a full reconcile after every operation, whatever its outcome (4.2) |
+| 5. Watcher failures | Overflow only partly covered | Overflow, deletion and recreation, sleep and resume, lost events, event storms (4.3) |
+| 6. Detection time | "Within 5 seconds" unconditionally | Separate normal and fallback targets (4.5) |
+| 7. Check cost | 4 at a time, no budget | Bounded, deduplicated, cancellable, incremental, with an overall budget (3.4) |
+| 8. Consistent screens | Each page reads the file itself | One background hosts snapshot feeds every affected screen (5) |
+| 9. Test cleanup | Restored at the end | Restored in an outer cleanup that runs even when a check fails (10.2) |
 
 ## 1. Goal
 
-Phase 1 made Kiitou honest about what it *knows*. Phase 2 closes the gap the audit named between
-three different facts:
+Phase 1 made Kiitou honest about what it *knows*. Phase 2 closes the gap between three facts that
+Phase 1 keeps apart but cannot yet observe continuously:
 
-| Fact | Today (after Phase 1) |
+| Fact | After Phase 1 |
 |---|---|
-| The address responded when tested | Known (Inspector tests) |
-| Kiitou's lines are in the hosts file | Known, but only when the screen refreshes |
-| Windows actually uses the mapped address | **Not checked** |
+| The address responded when tested | Known (Inspector tests), with freshness and proxy context |
+| Kiitou's lines are in the hosts file as applied | Known, but only when the screen refreshes or a button is clicked |
+| Which addresses Windows returns for the hostname | **Not checked** |
 
-Phase 2 adds:
-
-1. **A Windows-resolution check:** asks Windows which addresses it returns for each applied
-   hostname, and compares them with the mapping.
-2. **Hosts-file watching:** changes to the hosts file are noticed within about a second while
-   Kiitou is open, without waiting for a page change or a click.
-3. **Clear notices** when applied mappings are removed, changed or overridden, plus non-destructive
-   ways to deal with them.
-4. **Browser advice** shown only when it applies, and worded accurately.
+Phase 2 adds a Windows-resolution check, continuous hosts-file watching, clear in-app notices, and
+browser advice worded only as far as the evidence goes.
 
 ## 2. Out of scope
 
-These stay in later phases:
-
-- **Automatic connection tests of addresses:** Phase 3, opt-in monitoring.
-- **Tray or Windows notifications:** Phase 3. Phase 2 notices are shown inside Kiitou only.
-- **Website groups** (Phase 4), and **import, onboarding, accessibility and diagnostics export** (Phase 5).
-- **Changing browser settings, secure-DNS settings, VPNs or proxies:** never.
-- **Putting removed mappings back automatically:** never.
-- **A background Windows service, or running with administrator rights permanently:** never.
+- **Automatic connection tests of addresses:** Phase 3, opt-in.
+- **Tray or Windows notifications:** Phase 3. Phase 2 notices are inside Kiitou only.
+- **Website groups** (Phase 4); **import, onboarding, accessibility and diagnostics export** (Phase 5).
+- **Changing browser, secure-DNS, VPN or proxy settings:** never.
+- **Putting removed or changed mappings back automatically:** never.
+- **Replacing an address automatically:** never.
+- **A background Windows service, or permanent administrator rights:** never.
 
 ## 3. Windows-resolution check
 
 ### 3.1 What it asks
 
-For each hostname in **Kiitou's lines as they are in the hosts file now** (not the profile on screen,
-not unsaved edits), Kiitou asks Windows for that name's addresses through the normal system resolver:
-`System.Net.Dns.GetHostAddressesAsync(hostname, AddressFamily)`, once for IPv4 and once for IPv6. On
-Windows this uses the DNS Client, which loads hosts-file entries into its cache. It is the same answer
-most programs receive.
+For each hostname in **Kiitou's lines as they are in the hosts file now** (never the profile on
+screen, never unsaved edits, never an inactive profile), Kiitou asks the normal system resolver
+`System.Net.Dns.GetHostAddressesAsync(hostname, family, token)`, once per address family **that
+Kiitou maps for that hostname**. A family Kiitou does not map is not asked about, so an unmanaged
+IPv6 answer can never produce a false mismatch for an IPv4-only mapping.
 
-This is deliberately separate from Inspector's DNS discovery (`DnsResolver`), which bypasses the
-hosts file and the cache to see what public DNS publishes. Neither replaces the other.
+This stays separate from Inspector's DNS discovery, which bypasses the hosts file and cache on
+purpose to see what public DNS publishes.
 
-### 3.2 Results
+**What the result means, and does not mean.** The API returns the addresses Windows resolves the
+name to. It does not show which address any program then connects to. Kiitou therefore reports what
+Windows *returned*, never what a program *used*, and never infers use from the order of the answer.
 
-A new record per hostname and address family, kept in memory only (never saved to settings):
+### 3.2 Outcomes
+
+| Outcome | Shown as | Meaning |
+|---|---|---|
+| `Matches` | Matches | Windows returned exactly the mapped address and nothing else for that family. |
+| `MultipleAddresses` | Multiple addresses | The mapped address is among the answers, with others. Order is shown for information only. |
+| `Mismatch` | Resolution mismatch | Windows returned addresses, none of them the mapped one. |
+| `NoAddress` | No address returned | The lookup succeeded with no address for that family. |
+| `Unavailable` | Check unavailable | The lookup failed: resolver error, the DNS Client stopped, or the per-lookup timeout. |
+| `NotChecked` | Not checked | No check has been made for the current mapping. |
+| `Outdated` | Check outdated | A check exists for this mapping but has expired (3.3). |
+
+Only `Mismatch` counts as an issue that a mapping is overridden. `MultipleAddresses`, `NoAddress`
+and `Unavailable` are shown as findings worth attention, with their own wording, not as failures.
+An unfinished check is `NotChecked`, never `Unavailable`.
+
+### 3.3 Identity, expiry, invalidation and obsolete results
+
+Each result is stored in memory (never in settings) under an identity key:
 
 ```text
-ResolutionCheck
-  Hostname, Family
-  Expected        the address in Kiitou's line
-  Returned        the addresses Windows returned (may be empty)
-  Outcome         Expected | Unexpected | NoAnswer | Unavailable | NotMapped
-  CheckedUtc
-  Error           message when Unavailable
+ResolutionKey
+  Hostname          normalised
+  Family            IPv4 | IPv6
+  ExpectedAddress   the address in Kiitou's line
+  MappingRevision   the hash of Kiitou's lines in the snapshot the check was started from
+  NetworkContext    an identifier of the active network connection(s) when the check started
+ResolutionResult
+  Key, Outcome, Returned addresses (in the order Windows gave them), CheckedUtc, Error
 ```
 
-| Outcome | Meaning |
+- **Expiry:** a result older than **10 minutes** shows as `Outdated`. Resolution changes quickly
+  (DNS cache, VPN reconnects), so this is much shorter than the 7 days used for address tests.
+- **Invalidation:** every result whose key no longer matches is dropped at once when:
+  a profile is applied, disabled, reapplied, restored or adopted; an address or hostname changes;
+  the hosts file changes in any way that alters Kiitou's lines or a conflicting line; the network
+  context changes (connected, disconnected, VPN up or down: `NetworkChange` events); the computer
+  resumes from sleep.
+- **Obsolete-result rejection:** every check carries the key it was started with. When it
+  finishes, its result is kept only if that key is still current (same mapping revision, same
+  expected address, same network context). Otherwise it is discarded. A late result from Profile A
+  can therefore never be shown against Profile B.
+
+### 3.4 When it runs, and what it costs
+
+**Runs:**
+- automatically right after Kiitou completes an Apply, Reapply, Apply Changes, Restore or Adopt
+  (after the DNS cache is cleared);
+- automatically after a watched change that alters Kiitou's lines or a conflicting line, for the
+  affected hostnames only;
+- when asked: **Recheck Windows** in Inspector (selected website) and on the Hosts File page (all).
+
+It never runs on a timer, at startup, or when a page redraws, and nothing runs while nothing is
+applied.
+
+**Bounded:**
+- **Deduplicated:** one lookup per (hostname, family) per pass, however many profiles or lines
+  mention it.
+- **Concurrency:** at most 4 lookups at once. **Per-lookup timeout:** 2 seconds.
+- **Overall budget:** a pass stops starting new lookups after 20 seconds; what is left is
+  `NotChecked`, with "Check stopped after 20 seconds: N not checked" and a Recheck button.
+- **Cancellable:** a Cancel button while a pass runs, and a newer pass cancels an older one.
+- **Incremental:** results appear one by one as they arrive; the summary updates as it goes.
+- **Never on the window's thread.**
+
+For scale (timeout-bound worst case, every lookup timing out): 100 lookups at 4 at a time would
+need 50 seconds, so the 20-second budget stops it at about 40 checked and 60 not checked. In normal
+use, hosts-file names are answered locally in milliseconds.
+
+**Privacy:** lookups go to the computer's own resolver. Names covered by the hosts file are answered
+locally, but Windows may forward a lookup to the configured DNS server when it can't answer it
+locally (for example, when Kiitou's line has been removed). Settings › System says so next to the
+setting. No third-party service, reputation check, location lookup or connection to the address is
+involved, and nothing is written to settings or the test log.
+
+### 3.5 Four independent categories
+
+Kiitou keeps four separate answers. None overwrites another:
+
+| Category | Question | Source |
+|---|---|---|
+| **Profile** | Are Kiitou's intended lines in the hosts file? | Phase 1 state (Active, Changes Pending, Modified, …) |
+| **Address health** | Did the assigned addresses pass their tests? | Phase 1 website status |
+| **Windows resolution** | Which addresses did Windows return? | This section |
+| **File integrity** | Have Kiitou's lines or markers changed unexpectedly, or does another line conflict? | Phase 1 status, plus the watcher |
+
+**Header badge** (one summary, colour from the worst category):
+
+| Situation | Badge |
 |---|---|
-| **Expected** | Windows returned the mapped address (first, or only). |
-| **Unexpected** | Windows returned other addresses and not the mapped one. |
-| **NoAnswer** | Windows returned nothing for this family. |
-| **Unavailable** | The lookup failed: resolver error, timeout (2 s), or the DNS Client stopped. |
-| **NotMapped** | Kiitou has no line for this family; nothing to compare. |
+| Applied, no issue in any category | Profile Active (green) |
+| Applied, N issues across categories | Profile Active · N issues (amber; red if any is a failure) |
+| Kiitou's lines changed outside Kiitou | Profile Modified (amber), as in Phase 1 |
+| The file can't be read | Hosts File Unavailable (red), as in Phase 1 |
 
-When Windows returns several addresses and the mapped one is among them but not first, the outcome
-is **Unexpected**, with a reason saying Windows listed another address first. (Hosts entries normally
-make the mapped address the only answer, so this is worth knowing.)
+Clicking the badge's info link opens a short list grouped by category, for example
+"Windows resolution: 1 resolution mismatch · Address health: 2 untested". This replaces the
+Phase 1 "· Conflict" and "· Altered" suffixes with a count, so a new category never needs another
+badge.
 
-### 3.3 When it runs
-
-- **Right after** a successful Apply, Reapply or Apply Changes (after the DNS cache is cleared).
-- **When asked:** a new **Check Windows** button in Inspector, for the selected website, and in the
-  Hosts File page for all applied mappings.
-- **After a watched change to the hosts file** (section 4), for the hostnames whose lines changed.
-
-It never runs on a timer, on startup, or when Home redraws. No checks run while nothing is applied.
-
-### 3.4 Privacy and cost
-
-- The lookup goes to the computer's own resolver. Hostnames covered by the hosts file are answered
-  locally. A hostname whose line is missing or overridden may be passed on by Windows to the
-  configured DNS server, exactly as any program's lookup would be.
-- No third-party service, no reputation check, no location lookup, no connection to the address.
-- At most 4 lookups at once; a profile of 50 websites takes at most 100 lookups, typically well under
-  a second because they are answered from the hosts file.
-- Nothing is written to settings or the test log.
-
-### 3.5 Where it shows
-
-- **After applying:** the footer message adds "Windows uses all N mappings." or "Windows uses 47 of 50
-  mappings: see Hosts File." Anything other than all expected also shows one message box listing
-  the mismatches, worded as below.
-- **Header badge:** an applied profile with any **Unexpected** result shows the amber badge
-  "Profile Active · Not in Use", tooltip: "Windows is resolving N of this profile's websites to other
-  addresses." (This replaces "· Conflict" when both apply, as the more direct evidence.)
-- **Inspector**, in "Why this status", for the selected website:
-  "Windows check (2 minutes ago): example.com resolves to 93.184.216.34, as mapped." or
-  "Windows check: example.com resolves to 203.0.113.50, not the mapped 93.184.216.34."
-- **Hosts File page:** one line per mismatch.
-
-Wording always says "Windows", never "your browser". The rule from the audit holds: a Windows-level
-result does not prove what a browser does.
+**Where details show:** Inspector (selected website), the Hosts File page (all), and the post-apply
+footer: "Windows returned the mapped address for all 12 names." or "Windows: 11 match, 1 resolution
+mismatch. See Hosts File."
 
 ## 4. Hosts-file watching
 
 ### 4.1 Mechanism
 
-A new `HostsWatcher` in `Kiitou.Core/Hosts/`, owned by the window while Kiitou is open:
+A new `HostsWatcher` in `Kiitou.Core/Hosts/`, started with the window and stopped with it:
 
-- A `FileSystemWatcher` on the hosts file's folder, filter `hosts`, for Changed, Created, Deleted and
-  Renamed. Watching the folder rather than the file catches replacement by rename, which is how
-  Kiitou itself and many tools write the file.
-- **Debounce:** events are collected for 500 ms after the last one, then one check runs.
-- **Missed events:** a light poll every 60 seconds compares the file's size and last-write time, and
-  reads it only when either changed. If the watcher raises an error (buffer overflow, folder
-  unavailable), it is recreated, with retries at 1, 5 and 30 seconds; the 60-second poll continues
-  meanwhile.
-- **Kiitou's own writes:** while a hosts operation is in progress, events are ignored. Afterwards the
-  file's hash is compared with `LastWrittenSha256`; a match means the change was Kiitou's.
-- **No reads on the window's thread.** The check runs in the background and posts the result back.
+- A `FileSystemWatcher` on the hosts file's folder, filter `hosts`, for Changed, Created, Deleted
+  and Renamed (catches replace-by-rename, which Kiitou and many tools use).
+- **Debounce:** events are collected until 500 ms pass with no new event, then one reconcile runs.
+- **Bounded during storms:** if events keep arriving, a reconcile is forced every 2 seconds anyway,
+  so continuous writes can't postpone detection indefinitely.
+- **One at a time:** a change during a reconcile marks one more as needed; never more than one queued.
 
-### 4.2 What a check does
+### 4.2 Kiitou's own operations
 
-1. Read the file (same reader as today).
-2. Compare **Kiitou's lines** with the record of what it applied (Phase 1's `LastAppliedMappings`),
-   and recompute conflicts. A whole-file hash difference alone is not treated as a change to Kiitou's
-   lines, so unrelated edits cause no notice.
-3. Refresh the header, footer and current page with the new state (the same refresh as today).
-4. Run the Windows-resolution check for hostnames whose Kiitou line or conflicting line changed.
-5. Decide whether a notice is warranted (4.3).
+Events during Kiitou's own write are **deferred, never dropped**:
 
-### 4.3 Notices
+1. While an operation runs, events only set a "changed during operation" flag.
+2. When the operation ends, **whatever its outcome** (succeeded, failed, refused, cancelled at the
+   administrator prompt, unverified or unknown), Kiitou runs a full reconcile from a fresh read.
+3. The reconcile compares Kiitou's lines with Phase 1's confirmed record and pending-write note,
+   not the whole-file hash alone. A change that exactly matches Kiitou's own pending write is
+   settled by Phase 1's rules. Anything else, including another program's edit made during
+   Kiitou's write, is reported like any outside change.
 
-Shown inside Kiitou only: a strip under the header with the message and up to two buttons, in the
-warning colour, dismissable. If Kiitou is hidden in the tray, the notice waits until it is opened.
-Only the latest notice is kept; nothing piles up.
+### 4.3 Failures and lost events
+
+| Situation | Handling |
+|---|---|
+| Watcher buffer overflow (`Error` event) | Full reconcile at once; the watcher is recreated. |
+| Watcher stops or its folder is unavailable | Recreated with retries at 1, 5 and 30 seconds, then every 60 seconds; the fallback poll continues. |
+| Hosts file deleted | Reconcile reports it (Phase 1 reads a missing file as empty, so this shows as mappings removed); watching continues on the folder, so recreation is seen. |
+| Hosts file recreated or replaced | Treated as the content it ends with. |
+| Computer resumes from sleep (`PowerModeChanged`) | Watcher recreated, then a full reconcile, and Windows results invalidated. |
+| Events lost silently | The fallback poll (4.4) catches the change. |
+
+### 4.4 Fallback poll
+
+Every **60 seconds** while Kiitou is open, the file is **read and hashed in full** (capped by the
+existing 5 MB limit) and compared with the last snapshot. Size and modification time are not used to
+decide, so a same-size edit with a preserved timestamp is still caught. This is one small read per
+minute.
+
+### 4.5 Detection targets (measured separately)
+
+| Path | Target |
+|---|---|
+| **Normal:** the watcher delivers the event | Detected and shown within **5 seconds** (debounce 0.5 s plus read and reconcile) |
+| **Storm:** continuous writes | Detected within **2.5 seconds** of the first event, then at least every 2 seconds |
+| **Fallback:** an event was lost | Detected at the next poll: within **65 seconds** |
+| **Watcher failure or resume from sleep** | Immediate full reconcile, then normal |
+
+### 4.6 Notices
+
+A strip under the header, in the warning colour. **Dismissing hides the strip only: the issue stays
+visible in the badge count and on the Hosts File page until it is resolved.** Only the latest notice
+is shown; nothing piles up. If Kiitou is in the tray, the notice waits until it is opened.
 
 | Condition | Notice | Buttons |
 |---|---|---|
 | Unrelated lines added or changed | none | |
-| One or more of Kiitou's lines removed | "N of the applied mappings were removed from the hosts file outside Kiitou." | Reapply Profile · Details |
-| All of Kiitou's lines removed | "The applied profile was removed from the hosts file outside Kiitou." | Reapply Profile · Details |
+| Some of Kiitou's lines removed | "N applied mappings were removed from the hosts file outside Kiitou." | Review · Details |
+| All of Kiitou's lines removed | "The applied profile was removed from the hosts file outside Kiitou." | Review · Details |
 | One of Kiitou's addresses changed | "An applied address was changed outside Kiitou." | Review · Details |
-| A new line overrides a mapping | "A new hosts entry maps example.com to a different address. Windows may use it instead." | Details |
+| A new line maps an applied hostname elsewhere | "A new hosts entry maps example.com to a different address. Windows may use the other address." | Details |
+| Windows check found a mismatch | "Windows returned a different address for 1 applied website." | Details |
 | The file can't be read | "Kiitou can't read the hosts file right now." | Details |
-| Deleted, then recreated | treated as the content it ends with | |
 
-- **Never blame a program:** wording never names Defender or any other program. Kiitou has no
-  reliable evidence of who changed the file.
-- **Never reapplies on its own:** a security product removing the lines again would cause a loop,
-  and a deliberate edit by the user or an administrator must win.
-- **Details** opens the Hosts File page with the difference shown (the same difference text the
-  Phase 1 choice window uses).
+- **Review** opens the Phase 1 choice window (Reapply Profile, Disable Profile, or Use a matching
+  profile), bound to the snapshot the user reviewed.
+- **Never names a program** as the cause, and **never reapplies by itself**.
 
-### 4.4 Resource limits
+## 5. One hosts snapshot for every screen
 
-- No work happens unless the file changes, apart from one size and time check every 60 seconds.
-- Reads are capped by the existing 5 MB limit.
-- At most one check runs at a time; a change during a check queues one more, never several.
+Today `RefreshAll()` reads the hosts file on the window's thread, and pages read it separately. In
+Phase 2:
 
-## 5. Browser advice
+- A single `HostsMonitor` (in the session) owns the **current snapshot**: the bytes and hash read
+  once, the Phase 1 `HostsStatus` computed from it, and the Windows results for its mapping
+  revision.
+- It is produced **in the background**: by the watcher, the fallback poll, the end of each
+  operation, or an explicit refresh. Each new snapshot is posted to the window once.
+- **Every screen draws from that one snapshot:** header, badge, Home, Profiles, Hosts File page,
+  Inspector. No page reads the file itself, so two parts of the window can't disagree.
+- Buttons that write still bind to the hash of the snapshot the user saw (Phase 1), and still
+  re-read immediately before acting.
 
-- After a successful apply where **every Windows check is Expected**, the footer reads:
-  "Applied. If a website still opens the old address, restart your browser."
-- When a check is **Unexpected** or **Unavailable**, the message is about Windows, not the browser.
-- No guesses about Firefox or any browser's secure-DNS setting. A short help paragraph in
-  Inspector's "Why this status" explains that a browser can use its own resolver or a proxy, so a
-  correct Windows result is not a guarantee. It names no browser and gives no settings advice.
+## 6. Browser advice
 
-## 6. Non-destructive fixes
-
-None of these act without a click, and each uses the existing Phase 1 paths (backups, expected-hash
-check, single administrator prompt, read-back verification):
-
-- **Reapply Profile:** rewrite the saved profile (Phase 1 behaviour).
-- **Disable Profile:** remove Kiitou's lines.
-- **Show Line:** in the Hosts File page, select the conflicting line in the file view.
-
-Kiitou does not offer to delete or comment out lines it did not write. That remains for the user or
-another tool.
+- After applying, when every Windows result is `Matches`: "Applied. If a website still opens the
+  old address, restart your browser."
+- When a result is anything else, the message is about Windows, not the browser.
+- A short paragraph in Inspector explains that a browser may use its own resolver or a proxy, so a
+  correct Windows result is not a guarantee of what the browser does. It names no browser and gives
+  no settings advice.
 
 ## 7. Files and functions affected
 
 | File | Change |
 |---|---|
-| `Kiitou.Core/Network/SystemResolver.cs` (new) | `ISystemResolver` and implementation over `Dns.GetHostAddressesAsync`, with timeout and family. Injectable for tests. |
-| `Kiitou.Core/Verification/ResolutionCheck.cs` (new) | `ResolutionCheck` record, `ResolutionOutcome` enum, and the comparison rules in 3.2. |
-| `Kiitou.Core/Hosts/HostsWatcher.cs` (new) | Folder watcher, debounce, poll, restart, own-write suppression. Clock and file-system events injectable for tests. |
-| `Kiitou.Core/Session/KiitouSession.cs` | `CheckWindowsAsync(IEnumerable<HostsMapping>)`; latest checks kept in memory; `HostsStatus` gains `ResolutionMismatches`; new `CompareWithRecord()` used by the watcher to classify a change (removed, changed, overridden, unrelated). |
-| `Kiitou/MainWindow.xaml` and `.xaml.cs` | Notice strip under the header; watcher start and stop with the window; badge text "Profile Active · Not in Use"; post-apply check and footer wording. |
-| `Kiitou/MainWindow.Network.cs` | Inspector "Check Windows" button and result lines. |
-| `Kiitou/MainWindow.Hosts.cs` | Mismatch lines, "Check Windows" for all, "Show Line", difference view for Details. |
-| `Kiitou/MainWindow.LayoutCheck.cs` | Notice strip added to the layout and spacing rules. |
-| `.github/scripts/ui-tour.ps1` | New steps in section 10. |
+| `Kiitou.Core/Network/SystemResolver.cs` (new) | `ISystemResolver` over `Dns.GetHostAddressesAsync` per family, with timeout and cancellation. Injectable. |
+| `Kiitou.Core/Verification/ResolutionCheck.cs` (new) | `ResolutionKey`, `ResolutionResult`, `ResolutionOutcome`, comparison rules (3.2), expiry (3.3). |
+| `Kiitou.Core/Verification/ResolutionChecker.cs` (new) | Deduplication, concurrency limit, budget, cancellation, incremental reporting, obsolete-result rejection. |
+| `Kiitou.Core/Hosts/HostsWatcher.cs` (new) | Folder watcher, debounce, storm bound, deferral during operations, recreation, fallback poll. Clock, events and file reads injectable. |
+| `Kiitou.Core/Session/HostsMonitor.cs` (new) | The single background snapshot (5), change classification for notices (4.6), invalidation triggers (3.3). |
+| `Kiitou.Core/Session/KiitouSession.cs` | Operations report start and end to the monitor; `HostsStatus` gains the category summary. |
+| `Kiitou/MainWindow*.cs`, `MainWindow.xaml` | Draw from the snapshot only; notice strip; badge count and its category list; Recheck and Cancel; network and power events; footer wording. |
+| `Kiitou/MainWindow.LayoutCheck.cs` | Notice strip and badge list added to the layout and spacing rules. |
+| `.github/scripts/ui-tour.ps1` | Section 10.2 steps; outer cleanup. |
 | `docs/AMENDMENTS.md` | Phase 2 entry. |
 
 ## 8. Settings and migration
 
-- **No new saved data.** Windows checks and notices are kept in memory only, so the settings schema
-  stays at 3 (Phase 1's) and nothing needs converting.
-- **One new setting:** `Settings.WatchHostsFile` (default on), shown in Settings › System as
-  "Watch the hosts file for changes while Kiitou is open". A missing value reads as on, so older
-  settings need no conversion.
+- No new saved data: Windows results, snapshots and notices are in memory only. The schema stays
+  at Phase 1's version.
+- One new setting, `Settings.WatchHostsFile`, **on by default**, in Settings › System: "Watch the
+  hosts file for changes while Kiitou is open". A missing value reads as on. With it off, no watcher
+  or poll runs; manual refresh and Recheck still work.
+- Phase 1 settings load unchanged.
 
-## 9. Compatibility and risks
+## 9. Risks
 
 | Risk | Handling |
 |---|---|
-| The DNS Client service is disabled | Lookups fail as Unavailable, clearly worded; nothing else changes. |
-| A VPN or security product changes name resolution | Shown as Unexpected with the returned addresses. Kiitou does not try to work around it. |
-| Watcher events flood during a large edit | Debounce plus one queued check. |
-| The hosts folder is redirected or on an unusual path | Uses the existing `HostsFileService.SystemHostsPath`. |
-| Antivirus locks the file briefly | The read retries 3 times over 1 second before reporting Unavailable. |
-| The Windows cache keeps an old answer after an outside edit | After an outside change, the check runs without clearing the cache (clearing needs administrator rights). A stale answer shows as Unexpected, with a hint that applying again clears the cache. |
+| DNS Client service disabled | Every lookup is `Unavailable`, clearly worded; nothing else changes. |
+| VPN or security product changes resolution | Shown as `Mismatch` or `MultipleAddresses` with the returned addresses; network change invalidates older results. |
+| Windows cache keeps an old answer after an outside edit | Kiitou can't clear the cache without administrator rights outside an operation, so a stale answer may show as `Mismatch`, with a hint that reapplying clears the cache. |
+| Antivirus locks the file briefly | The monitor retries the read 3 times over 1 second before showing "can't read". |
+| Large profile | Section 3.4 bounds; the UI stays responsive (10.1 measures it). |
 
 ## 10. Tests
 
-### 10.1 Automated (temporary files and fake resolvers only; the real hosts file is never touched)
+### 10.1 Automated (temporary files, fake resolver, fake clock; never the real hosts file)
 
-- Comparison rules: every outcome in 3.2, including the mapped address present but not first, empty
-  answers, timeouts, and a family with no Kiitou line.
-- Only Kiitou's current lines are checked: unsaved edits and inactive profiles are not.
-- Watcher, with a fake clock and events:
-  - repeated events inside 500 ms give one check;
-  - a change during a check queues exactly one more;
-  - Kiitou's own write produces no notice;
-  - rename-replace and delete-then-create are detected;
-  - a watcher error leads to recreation, with the poll catching a change made meanwhile.
-- Change classification, with a real temporary file:
-  - unrelated edit gives no notice;
-  - one line removed, all removed, an address changed and a conflicting line added each give the
-    right notice;
-  - an unreadable file gives the "can't read" notice.
-- Nothing is reapplied automatically in any of those cases (the file is unchanged after each).
-- `WatchHostsFile` off: no watcher is created; manual checks still work.
-- Settings from 0.9.6 load unchanged.
+**Resolution:**
+- Each outcome in 3.2. In particular: expected address returned second gives `MultipleAddresses`,
+  not a mismatch; expected address returned alone gives `Matches`; none of the answers expected gives
+  `Mismatch`; a timeout gives `Unavailable`; an unfinished pass gives `NotChecked`.
+- IPv4 mapped and IPv6 unmanaged: the IPv6 answer is never asked about and never reported.
+- Only the current hosts lines are checked; unsaved edits and inactive profiles are not.
+- Expiry after 10 minutes gives `Outdated`.
+- **Obsolete result:** the profile changes while a lookup is in flight; its result is discarded.
+- Network change and resume invalidate results.
+- Deduplication: the same hostname in many lines gives one lookup per family.
+- Budget and cancellation: 500 mapped addresses with a resolver that never answers. The pass stops at
+  the budget, the rest are `NotChecked`, cancellation is honoured, and the caller thread is never
+  blocked (measured: the calling thread returns within 50 ms).
 
-### 10.2 On GitHub's Windows machine (UI tour, elevated runner, file restored at the end)
+**Watcher:**
+- Events within 500 ms give one reconcile; a storm gives one every 2 seconds at most and at least.
+- An outside edit made **during** Kiitou's own write is detected after the operation.
+- A full reconcile follows every operation outcome: success, failure, refusal, cancellation,
+  unverified, unknown.
+- Buffer-overflow error leads to an immediate reconcile and recreation.
+- Delete then recreate is detected, and watching continues.
+- Resume from sleep leads to recreation and reconcile.
+- **Lost event:** with events suppressed, a **same-size edit with the timestamp restored** is still
+  caught by the fallback poll.
+- Nothing is ever written to the hosts file by the watcher (byte comparison after each case).
 
-- **After applying:** the footer reports the Windows check, and `example.com`'s mapped address is
-  confirmed through the system resolver (as the tour already does for one hostname).
-- **Outside removal:** while Kiitou is open, the tour removes one of Kiitou's lines with no clicks,
-  then checks that the notice appears within 5 seconds and the badge changes.
-- **Outside conflict:** an overriding line added makes the notice appear and the badge read
-  "Profile Active · Not in Use" or "· Conflict", whichever the runner's resolver produces. Both are
-  accepted, and the result is printed.
-- **Unrelated line:** adding one produces no notice.
-- **No automatic reapply:** the file content after each step is exactly what the tour wrote.
-- **Layout check** includes the notice strip.
-- Screenshots of each state.
+**Screens:**
+- One snapshot drives every page: after a change, header, Home and Hosts File page show the same
+  state from the same hash.
+- `WatchHostsFile` off: no watcher or poll is created.
+
+### 10.2 On GitHub's Windows machine (UI tour, elevated runner)
+
+The whole end-to-end section runs inside an outer `try/finally` that restores the runner's original
+hosts file byte for byte and stops Kiitou, **even when a check fails part way**. (Phase 1's
+remediation already added this; Phase 2 keeps it for every new step.)
+
+- After applying: the footer reports the Windows check, and one hostname is confirmed through the
+  system resolver.
+- Outside removal with Kiitou open and no clicks: the notice appears within the normal target, and
+  the badge changes.
+- Outside conflict: the notice appears; the badge reads "Profile Active · N issues". The Windows
+  outcome the runner produces is printed rather than assumed.
+- Unrelated line: no notice.
+- No automatic reapply: the file after each step is exactly what the tour wrote.
+- Layout check includes the notice strip; screenshots of each state.
 
 ### 10.3 On your PC (manual)
 
 - Apply a profile and see the Windows check in the footer.
-- With Kiitou open, edit the hosts file in Notepad (as administrator) and remove one Kiitou line;
-  the notice should appear within a few seconds.
-- With Microsoft Defender's hosts-file protection, if it triggers, confirm Kiitou reports the
-  removal and does not fight it.
+- With Kiitou open, remove one Kiitou line in Notepad (run as administrator); the notice should
+  appear within a few seconds.
+- If Microsoft Defender's hosts-file protection removes lines, Kiitou reports it and does not fight
+  it.
 
 ## 11. Done when
 
-- No applied mapping that Windows does not use can sit behind a green badge once a check has run.
-- A removed or overridden Kiitou line is noticed within 5 seconds while Kiitou is open.
-- Unrelated edits produce no notice, and nothing is ever reapplied without a click.
-- No network traffic happens other than local resolver lookups at the moments in 3.3.
-- All existing tests pass, the new tests pass, and the UI tour passes with screenshots.
-- Settings from 0.9.6 load with nothing lost.
+- Each of the four categories is shown separately, and the badge count covers all of them.
+- No result from an older mapping, profile or network is ever shown as current.
+- Changes are noticed within the targets in 4.5, measured separately per path.
+- Unrelated edits produce no notice, and nothing is reapplied or replaced without a click.
+- No network traffic other than local resolver lookups at the moments in 3.4.
+- No hosts-file read on the window's thread; every page draws from one snapshot.
+- All existing and new tests pass; the UI tour passes and always restores the runner's hosts file.
+- Phase 1 settings load with nothing lost.
 
-## 12. Questions for the user before coding
+## 12. Decisions
 
-1. **Watching default:** on (recommended), or off until switched on?
-2. **Badge priority:** when a line overrides a mapping, should "Profile Active · Not in Use"
-   (Windows evidence) replace "· Conflict" (file evidence), as proposed?
-3. **Notice strip:** acceptable as a new element under the header, or should notices use the
-   existing footer message line only (smaller, easier to miss)?
+Taken from the audit's recommendations, unless you say otherwise:
+
+| Decision | Choice |
+|---|---|
+| Hosts-file watching | On by default |
+| Windows checks | Automatic after Kiitou's operations and after relevant outside changes, plus manual Recheck |
+| Outside changes | Notify; never overwrite |
+| A conflicting line | Profile stays Active, counted as an issue |
+| A resolution mismatch | Shown as "Resolution mismatch" |
+| Notices | Dismissible; the issue stays visible until resolved |
+| Automatic reapply or address replacement | Never |
+
+**One open question for you:** notices as a new strip under the header (proposed), or only in the
+existing footer message line (smaller, easier to miss)?
