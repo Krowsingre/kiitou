@@ -66,7 +66,9 @@ public partial class MainWindow
         IReadOnlyList<ResolutionKey> keys = status.Analysis is null ? [] : ResolutionRules.KeysFor(status.Analysis, _networkContext);
         bool linesChanged = _resolution.SetCurrent(keys);
 
-        if (_checkAfterNextReading)
+        // Only the reading that follows the operation (read after the write) starts the full check;
+        // a read that was already under way when the operation ended may show the file from before it.
+        if (_checkAfterNextReading && reading.Reason == HostsMonitor.OperationReason)
         {
             // After Kiitou's own operation: every line is checked again (the results were dropped when it started).
             _checkAfterNextReading = false;

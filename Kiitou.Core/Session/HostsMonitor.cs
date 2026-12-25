@@ -81,10 +81,13 @@ public sealed class HostsMonitor : IDisposable
     /// Kiitou's operation ended, whatever its outcome: a full check from a fresh read follows, so a
     /// change made by something else during the operation is still seen. Completes after delivery.
     /// </summary>
+    /// <summary>The reason given to the reading that follows one of Kiitou's own operations.</summary>
+    public const string OperationReason = "operation";
+
     public Task EndOperationAsync()
     {
         Watcher?.EndOperation();
-        return RunAsync("operation", force: true);
+        return RunAsync(OperationReason, force: true);
     }
 
     /// <summary>The computer resumed from sleep.</summary>
@@ -107,7 +110,9 @@ public sealed class HostsMonitor : IDisposable
             {
                 _again = true;
                 _forceAgain |= force;
-                if (force || _againReason.Length == 0) _againReason = reason;
+                // The reading after an operation keeps its reason: the window starts its Windows check
+                // from that reading, never from one that began before the write.
+                if ((force || _againReason.Length == 0) && _againReason != OperationReason) _againReason = reason;
                 return _current;
             }
             _running = true;

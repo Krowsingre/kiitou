@@ -368,6 +368,33 @@ public class IntegrityTests
     }
 
     [Fact]
+    public async Task AReadAlreadyUnderWayDoesNotTakeTheOperationsPlace()
+    {
+        using var fx = new Fixture();
+        var gate = new ManualResetEventSlim(false);
+        int reads = 0;
+        var readings = new List<HostsReading>();
+        using var monitor = new HostsMonitor(() =>
+        {
+            // The first read (started before the write) is held until the write is done.
+            if (Interlocked.Increment(ref reads) == 1) gate.Wait(TimeSpan.FromSeconds(10));
+            return fx.Session.ReadHostsSnapshot();
+        }, r => { lock (readings) readings.Add(r); });
+
+        Task early = monitor.RunAsync("view", force: false);
+        monitor.BeginOperation();
+        fx.HostsText = OriginalHosts + "10.0.0.1 written-by-the-operation\r\n";
+        Task ended = monitor.EndOperationAsync();
+        // Another forced request arrives before the queued reading runs; the operation keeps its reason.
+        Task refreshed = monitor.RefreshAsync();
+        gate.Set();
+        await Task.WhenAll(early, ended, refreshed);
+
+        HostsReading after = readings.Single(r => r.Reason == HostsMonitor.OperationReason);
+        Assert.Contains("written-by-the-operation", after.Snapshot!.Text);
+    }
+
+    [Fact]
     public async Task AFullReadFollowsEveryOperationWhateverItsOutcome()
     {
         using var fx = new Fixture();

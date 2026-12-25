@@ -626,7 +626,7 @@ public partial class MainWindow : Window
             _message = $"Kiitou's lines in the hosts file are now recorded as \"{profile.Name}\". Nothing was written.";
             _resolution.Clear();
             _checkAfterNextReading = true;
-            _ = _monitor.RefreshAsync();
+            _ = _monitor.RefreshAsync(HostsMonitor.OperationReason);
         }
         catch (CatalogException ex)
         {
