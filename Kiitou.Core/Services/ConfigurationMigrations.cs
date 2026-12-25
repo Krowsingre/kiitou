@@ -33,6 +33,12 @@ public static class ConfigurationMigrations
                     // 1 to 2 (Kiitou 0.9.2): added the menu order, the test proxy and the window
                     // position. They take their defaults, so no existing value changes.
                     break;
+                case 2:
+                    // 2 to 3 (Kiitou 0.9.6): direct and proxy results are kept apart. The one stored
+                    // result moves into the slot for the connection it was made over. No mapping
+                    // snapshot is invented: Kiitou records one once it can confirm it.
+                    SplitAssessments(root);
+                    break;
                 default:
                     throw new InvalidDataException($"Kiitou does not know how to convert settings format {version}.");
             }
@@ -44,5 +50,23 @@ public static class ConfigurationMigrations
                      .Where(key => string.Equals(key, "SchemaVersion", StringComparison.OrdinalIgnoreCase)).ToList())
             root.Remove(name);
         root["SchemaVersion"] = Models.AppConfiguration.CurrentSchemaVersion;
+    }
+
+    private static JsonNode? Get(JsonObject obj, string name) =>
+        obj.FirstOrDefault(pair => string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
+
+    private static void SplitAssessments(JsonObject root)
+    {
+        if (Get(root, "Websites") is not JsonArray websites) return;
+        foreach (JsonObject website in websites.OfType<JsonObject>())
+        {
+            if (Get(website, "Addresses") is not JsonArray addresses) continue;
+            foreach (JsonObject address in addresses.OfType<JsonObject>())
+            {
+                if (Get(address, "LastAssessment") is not JsonObject assessment) continue;
+                bool proxy = Get(assessment, "ThroughProxy") is JsonValue value && value.TryGetValue(out bool through) && through;
+                address[proxy ? "LastProxyAssessment" : "LastDirectAssessment"] = assessment.DeepClone();
+            }
+        }
     }
 }

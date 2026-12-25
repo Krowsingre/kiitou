@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Kiitou.Hosts;
 
 namespace Kiitou.Models;
 
@@ -8,7 +9,7 @@ public sealed class AppConfiguration
     /// The settings format written by this version of Kiitou. Older formats are converted when
     /// loaded (see <c>ConfigurationMigrations</c>); a newer format is refused, never overwritten.
     /// </summary>
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public ThemeSelection Theme { get; set; } = new();
@@ -36,6 +37,23 @@ public sealed class HostsState
     public string? LastWrittenSha256 { get; set; }
     public DateTime? LastAppliedUtc { get; set; }
     public Guid? LastAppliedProfileId { get; set; }
+
+    /// <summary>
+    /// The exact mappings Kiitou's last confirmed hosts operation left in the file: what was applied,
+    /// nothing after a disable, or what a restored backup held. Null when not known (settings from
+    /// before Kiitou 0.9.6 until Kiitou can confirm it). Never changed by editing or saving a profile.
+    /// </summary>
+    public List<HostsMapping>? LastAppliedMappings { get; set; }
+
+    /// <summary>"apply", "disable" or "restore": the kind of the last confirmed hosts operation.</summary>
+    public string? LastOperation { get; set; }
+
+    /// <summary>
+    /// A hosts change Kiitou has started but not yet confirmed by reading the file back. Saved
+    /// before the write, so that after a crash or a failed save Kiitou can tell its own
+    /// interrupted change (the file has exactly the expected hash) from someone else's.
+    /// </summary>
+    public PendingHostsWrite? Pending { get; set; }
 }
 
 public sealed class AppSettings
@@ -131,6 +149,17 @@ public sealed class ThemeSelection
     public string Mode { get; set; } = "auto";
 }
 
+public sealed class PendingHostsWrite
+{
+    /// <summary>The hash the hosts file has once the change is in place.</summary>
+    public string ExpectedSha256 { get; set; } = "";
+    /// <summary>The profile being applied; null for Disable, and for Restore until matched.</summary>
+    public Guid? ProfileId { get; set; }
+    /// <summary>"apply", "disable" or "restore".</summary>
+    public string Operation { get; set; } = "";
+    public DateTime RequestedUtc { get; set; }
+}
+
 public sealed class WebsiteEntry
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -142,8 +171,54 @@ public sealed class AddressCandidate
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string IpAddress { get; set; } = "";
-    /// <summary>Result of the most recent verification of this address, if any.</summary>
+    /// <summary>Result of the most recent verification of this address, direct or through the test proxy.</summary>
     public AddressAssessment? LastAssessment { get; set; }
+    /// <summary>The most recent result over this computer's own connection.</summary>
+    public AddressAssessment? LastDirectAssessment { get; set; }
+    /// <summary>The most recent result through the test proxy. Only evidence for that proxy's network path.</summary>
+    public AddressAssessment? LastProxyAssessment { get; set; }
+
+    /// <summary>Forgets every stored result, for example when the address itself changes.</summary>
+    public void ClearAssessments()
+    {
+        LastAssessment = null;
+        LastDirectAssessment = null;
+        LastProxyAssessment = null;
+    }
+
+    /// <summary>Stores a new result in the slot for the connection it was made over.</summary>
+    public void Record(AddressAssessment assessment)
+    {
+        LastAssessment = assessment;
+        if (assessment.ThroughProxy) LastProxyAssessment = assessment;
+        else LastDirectAssessment = assessment;
+    }
+}
+
+/// <summary>
+/// Why an assessment came out as it did, as fixed codes. Warnings and messages are worded from
+/// these, never by searching the human-readable reasons.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<AssessmentIssue>))]
+public enum AssessmentIssue
+{
+    NotPublicAddress,
+    ReputationFlagged,
+    ConnectionFailed,
+    CertificateMissing,
+    CertificateNameMismatch,
+    CertificateUntrusted,
+    TlsFailed,
+    NoHttpReply,
+    PrivateAddress,
+    NotPublishedInDns,
+    DnsUnavailable,
+    ReferenceMismatch,
+    ReputationNotChecked,
+    BrowserChallenge,
+    ServerError,
+    ClientError,
+    CertificateExpiresSoon
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<VerificationStatus>))]
@@ -173,6 +248,12 @@ public sealed class AddressAssessment
     public string? TestedFromIp { get; set; }
     public string? TestedFromCountry { get; set; }
     public bool ThroughProxy { get; set; }
+    /// <summary>The proxy the test went through ("host:port"), recorded when the connection was made.</summary>
+    public string? ProxyEndpoint { get; set; }
+    /// <summary>Structured reasons. Empty for results saved before Kiitou 0.9.6.</summary>
+    public List<AssessmentIssue> Issues { get; set; } = [];
+    /// <summary>The reputation service that flagged the address, when one did.</summary>
+    public string? FlaggedBy { get; set; }
 }
 
 public sealed class MappingProfile

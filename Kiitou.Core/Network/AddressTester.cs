@@ -21,6 +21,10 @@ public sealed record AddressTestResult
     /// <summary>The server presented a certificate that is trusted and valid for the hostname.</summary>
     public bool TlsValid { get; init; }
     public string? TlsError { get; init; }
+    /// <summary>The certificate problems found, as flags. None when the certificate was valid or never seen.</summary>
+    public System.Net.Security.SslPolicyErrors TlsPolicyErrors { get; init; }
+    /// <summary>The proxy this test went through ("host:port"), or null for a direct connection.</summary>
+    public string? ProxyEndpoint { get; init; }
     public string? CertificateSubject { get; init; }
     public string? CertificateIssuer { get; init; }
     public string? CertificateThumbprint { get; init; }
@@ -170,6 +174,8 @@ public sealed partial class HttpsAddressTester : IAddressTester
             Connected = connected,
             TlsValid = tlsValid,
             TlsError = policyErrors is null || tlsValid ? null : DescribeTls(policyErrors.Value),
+            TlsPolicyErrors = policyErrors ?? SslPolicyErrors.None,
+            ProxyEndpoint = proxy?.ToString(),
             CertificateSubject = certificate?.Subject,
             CertificateIssuer = certificate?.Issuer,
             CertificateThumbprint = certificate?.Thumbprint,

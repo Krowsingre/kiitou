@@ -122,7 +122,7 @@ function Write-Config([string]$Color, [string]$Mode, [bool]$Tray) {
             [ordered]@{ Id = $ids.s1; Hostname = "example.com"; Addresses = @(
                 [ordered]@{ Id = $ids.a1; IpAddress = "93.184.216.34"; LastAssessment = $verified },
                 [ordered]@{ Id = $ids.a2; IpAddress = "151.101.1.69"; LastAssessment = $incomplete },
-                [ordered]@{ Id = $ids.a3; IpAddress = "2606:2800:220:1:248:1893:25c8:1946" }) },
+                [ordered]@{ Id = $ids.a3; IpAddress = "2606:2800:220:1:248:1893:25c8:1946"; LastAssessment = $failed }) },
             [ordered]@{ Id = $ids.s2; Hostname = "cdn.example.com"; Addresses = @(
                 [ordered]@{ Id = $ids.a4; IpAddress = "2606:2800:220:1:248:1893:25c8:1947"; LastAssessment = $incomplete },
                 [ordered]@{ Id = $ids.a5; IpAddress = "104.18.26.120" }) },
@@ -190,6 +190,83 @@ function Find-ById($process, [string]$automationId) {
     $condition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $automationId)
     return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+# The window re-reads the hosts file when another page is shown; selecting the page already
+# shown does nothing, so go to another page and back.
+function Refresh-View($process) {
+    Select-Nav $process "NavWebsites"
+    Select-Nav $process "NavHome"
+}
+
+function Find-ByName($process, [string]$name) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Select-Filter($process, [string]$name) {
+    $box = Find-ById $process "FilterBox"
+    $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 400
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $item = $box.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $item) { Save-Shot $process "failure"; throw "The Home filter has no '$name' choice" }
+    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Start-Sleep -Milliseconds 600
+}
+
+# Finds one of Kiitou's own windows (not a message box) with the given title.
+function Find-Window($process, [string]$title, [int]$seconds = 20) {
+    $byName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $title)
+    $isWindow = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+    $ofProcess = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+        $main = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+        $found = $main.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.AndCondition($byName, $isWindow)))
+        if ($null -eq $found) {
+            $found = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,
+                (New-Object System.Windows.Automation.AndCondition($byName, $isWindow, $ofProcess)))
+        }
+        if ($null -ne $found) { return $found }
+        Start-Sleep -Milliseconds 300
+    }
+    Save-Shot $process "failure"
+    throw "The '$title' window did not appear"
+}
+
+function Invoke-InWindow($window, [string]$name) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $button = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $button) { throw "The window has no '$name' button" }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+# All the text shown in a Kiitou window, joined: its heading and body.
+function Get-WindowText($window) {
+    $isText = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $parts = foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isText)) { $element.Current.Name }
+    return ($parts -join "`n")
+}
+
+# Answers Kiitou's choice window with the named button, waits for it to close, and returns its text.
+function Answer-Choice($process, [string]$button, [string]$shot = $null) {
+    $window = Find-Window $process "Kiitou"
+    $text = Get-WindowText $window
+    if ($shot) { Save-Shot $process $shot }
+    Invoke-InWindow $window $button
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 10) {
+        try { [void]$window.Current.Name } catch { return $text }
+        Start-Sleep -Milliseconds 200
+    }
+    return $text
 }
 
 function Assert-Alive($process, [string]$after) {
@@ -474,17 +551,36 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     $hostsPath = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
     function Get-HostsText { [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($hostsPath)) }
     function Get-ManagedCount { @(Select-String -Path $hostsPath -Pattern "# Kiitou$").Count }
+    function Set-HostsText([string]$text) { [System.IO.File]::WriteAllBytes($hostsPath, [System.Text.Encoding]::GetEncoding(28591).GetBytes($text)) }
+    function Get-Badge { (Find-ById $p "StateText").Current.Name }
     $hostsBefore = Get-HostsText
     if ((Get-ManagedCount) -ne 0) { throw "The runner's hosts file already contains Kiitou entries" }
+    $p = $null
+    # Whatever happens below, even a failed check, the runner's hosts file is put back.
+    try {
 
     Write-Config "purple" "dark" $false
     $p = Start-Kiitou
     if ((Get-Button $p) -ne "Apply Profile") { throw "Expected the button to read 'Apply Profile', saw '$(Get-Button $p)'" }
     if (-not (Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list should be free while nothing is applied" }
 
-    # Apply from another view: it must write the profile and return to Home, with no message box.
+    # A website whose IPv4 address works but whose IPv6 address failed must show the failure.
+    if ($null -eq (Find-ByName $p "Partial Failure (IPv6)")) { Save-Shot $p "failure"; throw "Home did not show 'Partial Failure (IPv6)' for example.com" }
+    Select-Filter $p "Failed or Unsafe"
+    if ($null -eq (Find-ByName $p "Partial Failure (IPv6)")) { Save-Shot $p "failure"; throw "The 'Failed or Unsafe' filter left out the partly failed website" }
+    if ($null -ne (Find-ByName $p "cdn.example.com")) { Save-Shot $p "failure"; throw "The 'Failed or Unsafe' filter showed a website with no failed address" }
+    Save-Shot $p "e2e-0-failed-filter"
+    Select-Filter $p "All websites"
+    Write-Host "  Home shows 'Partial Failure (IPv6)' and the Failed filter includes it"
+
+    # Apply from another view: Kiitou first warns about the failed and untested addresses, then
+    # writes the profile and returns to Home.
     Select-Nav $p "NavWebsites"
     Invoke-Button $p "ApplyButton"
+    $warning = Answer-Choice $p "Apply Anyway" "e2e-0b-warnings"
+    if ($warning -notlike "*issues need your attention*") { throw "The warning before applying did not count the issues: $warning" }
+    if ($warning -notlike "*could not be connected*" -and $warning -notlike "*failed*") { throw "The warning before applying did not mention the failed addresses: $warning" }
+    if ($warning -notlike "*could not be confirmed*") { throw "The warning before applying did not mention the incomplete address: $warning" }
     Wait-Until { (Get-ManagedCount) -eq 4 } "4 managed hosts entries after applying" $p
     Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after applying" $p
     Assert-NoDialog $p "applying"
@@ -498,6 +594,72 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     if (-not (Get-HostsText).StartsWith($hostsBefore.TrimEnd("`r", "`n"))) { throw "Unrelated hosts content changed while applying" }
     Save-Shot $p "e2e-1-applied"
     Write-Host "  applied through the UI: 4 mappings written, resolved by Windows, returned to Home, profile list locked"
+
+    # Kiitou's own line changed outside Kiitou, while the screen still shows the old state: the
+    # button re-reads the file first and says so instead of acting on what the screen showed.
+    $applied = Get-HostsText
+    Set-HostsText ($applied.Replace("151.101.65.69 media.example.com", "151.101.65.70 media.example.com"))
+    Invoke-Button $p "ApplyButton"
+    $notice = Click-Dialog $p "OK"
+    if ($notice -notlike "*changed since*") { throw "Expected a notice that the hosts file changed, saw: $notice" }
+    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after an outside change" $p
+    if ((Get-Badge) -ne "Profile Modified") { throw "Expected the badge 'Profile Modified', saw '$(Get-Badge)'" }
+    if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while Kiitou's lines are changed" }
+    if ((Get-ManagedCount) -ne 4) { throw "Kiitou changed the hosts file on its own after an outside change" }
+    Save-Shot $p "e2e-1b-modified"
+
+    # The file changes again while the choice window is open: choosing Reapply then writes nothing.
+    $modified = Get-HostsText
+    Invoke-Button $p "ApplyButton"
+    $choice = Find-Window $p "Kiitou"
+    $changedWhileOpen = $modified.TrimEnd("`r", "`n") + "`r`n10.0.0.5 printer.lan`r`n"
+    Set-HostsText $changedWhileOpen
+    Invoke-InWindow $choice "Reapply Profile"
+    $refused = Click-Dialog $p "OK"
+    if ($refused -notlike "*changed while you were reviewing*") { throw "Expected a refusal because the file changed during review, saw: $refused" }
+    if ((Get-HostsText) -cne $changedWhileOpen) { throw "Kiitou wrote the hosts file although it changed while the choice was open" }
+    Set-HostsText $modified
+    Refresh-View $p
+    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after the refused reapply" $p
+    Write-Host "  a change made while the choice window was open stopped the reapply; nothing was written"
+
+    # Reapply: the choice window shows the difference, then the saved profile is written again.
+    Invoke-Button $p "ApplyButton"
+    $difference = Answer-Choice $p "Reapply Profile" "e2e-1c-reapply-choice"
+    if ($difference -notlike "*151.101.65.70*") { throw "The choice window did not show the changed line: $difference" }
+    [void](Answer-Choice $p "Apply Anyway")
+    Wait-Until { (Get-HostsText).Contains("151.101.65.69 media.example.com # Kiitou") } "the original mapping written again" $p
+    Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after reapplying" $p
+    if ((Get-Badge) -ne "Profile Active") { throw "Expected the badge 'Profile Active' after reapplying, saw '$(Get-Badge)'" }
+    Write-Host "  outside change detected on click, shown as Profile Modified, and reapplied through the choice window"
+
+    # A line Kiitou didn't write maps the same hostname elsewhere: still applied, but amber.
+    $applied = Get-HostsText
+    Set-HostsText ($applied.TrimEnd("`r", "`n") + "`r`n203.0.113.50 media.example.com`r`n")
+    Refresh-View $p
+    $conflictBadge = "Profile Active $([char]0x00B7) Conflict"
+    Wait-Until { (Get-Badge) -eq $conflictBadge } "the badge '$conflictBadge'" $p
+    if ((Get-Button $p) -ne "Disable Profile") { throw "A conflict must not change the button, saw '$(Get-Button $p)'" }
+    Save-Shot $p "e2e-1d-conflict"
+    Set-HostsText $applied
+    Refresh-View $p
+    Wait-Until { (Get-Badge) -eq "Profile Active" } "the badge 'Profile Active' once the conflict is gone" $p
+    Write-Host "  conflicting line shown as '$conflictBadge'"
+
+    # The hosts file can't be read: nothing is offered and the profile stays locked.
+    $lock = [System.IO.File]::Open($hostsPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        Refresh-View $p
+        Wait-Until { (Get-Badge) -eq "Hosts File Unavailable" } "the badge 'Hosts File Unavailable'" $p
+        if ((Find-ById $p "ApplyButton").Current.IsEnabled) { throw "The header button must be disabled while the hosts file can't be read" }
+        if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while the hosts file can't be read" }
+        Save-Shot $p "e2e-1e-unavailable"
+    } finally {
+        $lock.Dispose()
+    }
+    Refresh-View $p
+    Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' once the file is readable again" $p
+    Write-Host "  unreadable hosts file shown as 'Hosts File Unavailable' with the button disabled"
 
     Write-Host "  unexpected termination"
     $p.Kill(); [void]$p.WaitForExit(5000)
@@ -535,6 +697,17 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     $backups = @(Get-ChildItem (Join-Path $data "backups") -Filter "hosts-*.bak")
     if ($backups.Count -lt 4 -or -not ($backups.Name -contains "hosts-original.bak")) { throw "Expected the original and at least three backups, found: $($backups.Name -join ', ')" }
     Write-Host "  hosts file returned to its original content; $($backups.Count) backups kept"
+    } finally {
+        if ($null -ne $p) {
+            $p.Refresh()
+            if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+        }
+        $now = Get-HostsText
+        if (-not (($now -ceq $hostsBefore) -or ($now -ceq ($hostsBefore + "`r`n")) -or ($now -ceq ($hostsBefore + "`n")))) {
+            Set-HostsText $hostsBefore
+            Write-Host "  the runner's hosts file was put back after a failure"
+        }
+    }
 } else {
     Write-Host "  skipped (not an elevated build runner)"
 }

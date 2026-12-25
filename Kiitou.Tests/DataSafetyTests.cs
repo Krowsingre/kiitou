@@ -275,13 +275,14 @@ public class DataSafetyTests
         }
     }
 
-    private sealed class PassingTester : IAddressTester
+    /// <summary>Passes every address, reporting the proxy it would have connected through.</summary>
+    private sealed class PassingTester(Func<Socks5Proxy?>? proxy = null) : IAddressTester
     {
         public Task<AddressTestResult> TestAsync(string hostname, string ipAddress, CancellationToken cancellationToken) =>
             Task.FromResult(new AddressTestResult
             {
                 Hostname = hostname, IpAddress = ipAddress, TestedUtc = Now, Connected = true, TlsValid = true, HttpStatus = 200,
-                CertificateSubject = "CN=" + hostname, CertificateThumbprint = "AA"
+                CertificateSubject = "CN=" + hostname, CertificateThumbprint = "AA", ProxyEndpoint = proxy?.Invoke()?.ToString()
             });
     }
 
@@ -302,7 +303,7 @@ public class DataSafetyTests
         var location = new FakeLocation();
         var log = new TestLogStore(dir.Path);
         Socks5Proxy? proxy = null;
-        var session = new KiitouSession(store, store.Load(), hosts, new FixedDns(), new PassingTester(), null, () => Now,
+        var session = new KiitouSession(store, store.Load(), hosts, new FixedDns(), new PassingTester(() => proxy), null, () => Now,
             location, log, () => proxy);
         WebsiteEntry site = session.AddWebsite("example.com");
         AddressCandidate address = session.AddAddress(site.Id, "93.184.216.34");

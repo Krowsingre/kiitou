@@ -15,9 +15,18 @@ public sealed record HostsApplyPreview(
 public sealed record HostsOperationResult(
     HostsWriteOutcome Outcome,
     string? BackupPath,
-    string? NewSha256)
+    string? NewSha256,
+    string? RecordError = null)
 {
+    /// <summary>Written and confirmed by reading the file back.</summary>
     public bool Succeeded => Outcome is HostsWriteOutcome.Success or HostsWriteOutcome.SuccessFlushFailed;
+
+    /// <summary>The file may have been changed: written, written but unchecked, or not known.</summary>
+    public bool MayHaveChanged => Succeeded || Outcome is HostsWriteOutcome.WrittenUnverified or
+        HostsWriteOutcome.OutcomeUnknown or HostsWriteOutcome.HelperFailed or HostsWriteOutcome.VerifyFailed;
+
+    /// <summary>The hash of the text Kiitou meant to write.</summary>
+    public string? ExpectedSha256 { get; init; }
 }
 
 /// <summary>
@@ -63,12 +72,18 @@ public sealed class HostsApplyService
             ManagedHostsBlock.FindConflicts(analysis, desired), externalEdit);
     }
 
+    /// <summary>The hash the file will have once <paramref name="text"/> is written.</summary>
+    public static string ShaOf(string text) => HostsFileService.ComputeSha256(HostsFileService.Encode(text));
+
     /// <summary>Backs up the hosts file, then writes the previewed change.</summary>
-    public HostsOperationResult Apply(HostsApplyPreview preview)
+    /// <param name="beforeWrite">Called with the hash the file will have, before anything is
+    /// written. If it throws an I/O error the hosts file is not touched.</param>
+    public HostsOperationResult Apply(HostsApplyPreview preview, Action<string>? beforeWrite = null)
     {
         if (!preview.ChangeNeeded)
-            return new HostsOperationResult(HostsWriteOutcome.Success, null, preview.Snapshot.Sha256);
+            return new HostsOperationResult(HostsWriteOutcome.Success, null, preview.Snapshot.Sha256) { ExpectedSha256 = preview.Snapshot.Sha256 };
 
+        if (BeforeWrite(beforeWrite, ShaOf(preview.NewText)) is { } notStarted) return notStarted;
         HostsBackup backup = _backups.Create(preview.Snapshot, _utcNow());
         HostsWriteOutcome outcome = _writer.Execute(new HostsHelperRequest
         {
@@ -80,14 +95,19 @@ public sealed class HostsApplyService
     }
 
     /// <summary>Puts a previously saved copy of the hosts file back, after backing up the current one.</summary>
-    public HostsOperationResult Restore(string backupPath)
+    /// <param name="reviewedSha256">The hash of the hosts file the user saw when agreeing; if the
+    /// file has changed since, nothing is written.</param>
+    public HostsOperationResult Restore(string backupPath, string? reviewedSha256 = null, Action<string>? beforeWrite = null)
     {
         byte[] bytes = _backups.ReadBytes(backupPath);
         HostsSnapshot current = _hosts.Read();
+        if (reviewedSha256 is not null && !string.Equals(current.Sha256, reviewedSha256, StringComparison.OrdinalIgnoreCase))
+            return new HostsOperationResult(HostsWriteOutcome.HostsChanged, null, null);
         string restoredText = HostsFileService.Decode(bytes);
         if (restoredText == current.Text)
-            return new HostsOperationResult(HostsWriteOutcome.Success, null, current.Sha256);
+            return new HostsOperationResult(HostsWriteOutcome.Success, null, current.Sha256) { ExpectedSha256 = current.Sha256 };
 
+        if (BeforeWrite(beforeWrite, ShaOf(restoredText)) is { } notStarted) return notStarted;
         HostsBackup backup = _backups.Create(current, _utcNow());
         HostsWriteOutcome outcome = _writer.Execute(new HostsHelperRequest
         {
@@ -98,13 +118,36 @@ public sealed class HostsApplyService
         return Finish(outcome, backup.Path, restoredText);
     }
 
+    private static HostsOperationResult? BeforeWrite(Action<string>? beforeWrite, string expectedSha256)
+    {
+        if (beforeWrite is null) return null;
+        try
+        {
+            beforeWrite(expectedSha256);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new HostsOperationResult(HostsWriteOutcome.RecordNotSaved, null, null, ex.Message);
+        }
+    }
+
     private HostsOperationResult Finish(HostsWriteOutcome outcome, string backupPath, string expectedText)
     {
-        var result = new HostsOperationResult(outcome, backupPath, null);
+        var result = new HostsOperationResult(outcome, backupPath, null) { ExpectedSha256 = ShaOf(expectedText) };
         if (!result.Succeeded) return result;
 
-        // Confirm from the unelevated side that the file really holds what was requested.
-        HostsSnapshot written = _hosts.Read();
+        // Confirm from the unelevated side that the file really holds what was requested. The write
+        // has already happened, so a failed read must not be reported as "nothing changed".
+        HostsSnapshot written;
+        try
+        {
+            written = _hosts.Read();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return result with { Outcome = HostsWriteOutcome.WrittenUnverified };
+        }
         return written.Text == expectedText
             ? result with { NewSha256 = written.Sha256 }
             : result with { Outcome = HostsWriteOutcome.VerifyFailed };

@@ -19,6 +19,33 @@ $logs = Join-Path ([System.IO.Path]::GetTempPath()) ("kiitou-setup-logs-" + [gui
 New-Item -ItemType Directory -Force $logs | Out-Null
 Remove-Item $dataDir -Recurse -Force -ErrorAction SilentlyContinue
 
+# Watchdog: every 2 seconds, records the memory of Kiitou and setup processes, and stops any that
+# passes 1.5 GB, so a runaway process fails this test with a log instead of freezing the runner.
+$watchLog = Join-Path $logs "watchdog.log"
+$watchdog = Start-ThreadJob -ArgumentList $watchLog -ScriptBlock {
+    param($path)
+    while ($true) {
+        $stamp = (Get-Date).ToString("HH:mm:ss")
+        foreach ($proc in @(Get-Process | Where-Object { $_.ProcessName -match "Kiitou|unins|Setup|\.tmp" })) {
+            $mb = [math]::Round($proc.PrivateMemorySize64 / 1MB)
+            $cpu = [math]::Round($proc.TotalProcessorTime.TotalSeconds, 1)
+            Add-Content $path "$stamp $($proc.ProcessName) pid=$($proc.Id) private=${mb}MB cpu=${cpu}s title='$($proc.MainWindowTitle)'"
+            if ($mb -gt 1536) {
+                Add-Content $path "$stamp STOPPED $($proc.ProcessName) pid=$($proc.Id): over 1.5 GB"
+                try { $proc.Kill() } catch { }
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+}
+
+function Show-Watchdog {
+    if (Test-Path $watchLog) {
+        Write-Host "---- watchdog (last 40 lines) ----"
+        Get-Content $watchLog -Tail 40 | Write-Host
+    }
+}
+
 function Save-Screenshot([string]$Name) {
     try {
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -36,6 +63,7 @@ function Save-Screenshot([string]$Name) {
 
 function Show-Diagnostics([string]$what) {
     Save-Screenshot "installer-failure"
+    Show-Watchdog
     Write-Host "---- Processes ----"
     Get-Process | Where-Object { $_.ProcessName -match "Kiitou|unins|Setup|\.tmp" } |
         Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String | Write-Host
@@ -108,6 +136,7 @@ function Start-And-Close-Kiitou {
     if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "The installed Kiitou did not close when asked" }
 }
 
+Show-Watchdog
 Write-Host "== Install for the current user, without administrator rights"
 Install-Kiitou "Setup" "install.log"
 if (-not (Test-Path $exe)) { Show-Diagnostics "install"; throw "Kiitou.exe was not installed to $programDir" }
@@ -119,6 +148,7 @@ $listed = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninsta
 if (-not $listed) { throw "Kiitou is not listed in the current user's installed programs" }
 Write-Host "  installed version $fileVersion to $programDir, with a Start menu shortcut"
 
+Show-Watchdog
 Write-Host "== First run of the installed copy"
 $before = @(Get-ChildItem $programDir -Force | ForEach-Object Name)
 Start-And-Close-Kiitou
@@ -127,6 +157,7 @@ if (Compare-Object $before $after) { throw "Kiitou wrote into its program folder
 if (-not (Test-Path $config)) { throw "Settings were not created in $dataDir" }
 Write-Host "  settings created in $dataDir; nothing written to the program folder"
 
+Show-Watchdog
 Write-Host "== Installing over an existing copy (the update path)"
 $hash = (Get-FileHash $config).Hash
 Install-Kiitou "Installing over the existing copy" "reinstall.log"
@@ -135,6 +166,7 @@ if ((Get-FileHash $config).Hash -ne $hash) { throw "Installing over the existing
 Start-And-Close-Kiitou
 Write-Host "  reinstalled; settings untouched and Kiitou still starts"
 
+Show-Watchdog
 Write-Host "== The Start menu shortcut's icon follows the theme color"
 function Get-ShortcutIcon {
     $shell = New-Object -ComObject WScript.Shell
@@ -162,6 +194,7 @@ Start-And-Close-Kiitou
 Expect-ShortcutIcon "teal"
 Write-Host "  shortcut shows the teal icon after choosing teal, and points back after a reinstall"
 
+Show-Watchdog
 Write-Host "== Updating through the update window"
 if ($env:SIGNING_KEY) {
     $key = [System.Security.Cryptography.ECDsa]::Create()
@@ -267,6 +300,7 @@ if ($env:SIGNING_KEY) {
     Write-Host "  skipped: the KIITOU_UPDATE_SIGNING_KEY secret is not available to this build"
 }
 
+Show-Watchdog
 Write-Host "== Quiet uninstall"
 $uninstaller = Get-ChildItem $programDir -Filter "unins*.exe" | Select-Object -First 1
 if (-not $uninstaller) { throw "No uninstaller was installed" }
@@ -288,6 +322,8 @@ if (Test-Path $leftover) {
 }
 Write-Host "  program removed; settings kept (a quiet uninstall never asks, so it keeps them)"
 
+Show-Watchdog
+Stop-Job $watchdog -ErrorAction SilentlyContinue
 Remove-Item $dataDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $logs -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "Installer test passed."

@@ -1,10 +1,13 @@
 using Kiitou.Hosts;
 using Kiitou.Models;
+using Kiitou.Verification;
 
 namespace Kiitou.Catalog;
 
 /// <summary>An enabled website that will not produce a mapping.</summary>
-public sealed record SelectionIssue(Guid WebsiteId, string Hostname, string Message);
+/// <param name="Severity">Higher is more serious; warnings are listed worst first.</param>
+public sealed record SelectionIssue(Guid WebsiteId, string Hostname, string Message, int Severity = 50,
+    ConcernKind Kind = ConcernKind.NoAddress);
 
 /// <summary>
 /// Edits one set of per-website choices: which websites are enabled and which IPv4/IPv6
@@ -85,17 +88,37 @@ public sealed class SelectionEditor
         return mappings;
     }
 
-    public IReadOnlyList<SelectionIssue> FindIssues()
+    public IReadOnlyList<SelectionIssue> FindIssues() => FindIssues(DateTime.UtcNow);
+
+    public IReadOnlyList<SelectionIssue> FindIssues(DateTime utcNow) => FindIssues(utcNow, null);
+
+    /// <summary>
+    /// Everything worth knowing before these choices are applied, worst first: enabled websites
+    /// with no address, and assigned addresses that failed, were never tested, are out of date or
+    /// were only tested through the proxy. Disabled websites are not mentioned. Nothing is changed.
+    /// </summary>
+    /// <param name="currentProxy">The proxy tests go through now, or null; results from another proxy count as out of date.</param>
+    public IReadOnlyList<SelectionIssue> FindIssues(DateTime utcNow, string? currentProxy)
     {
         var issues = new List<SelectionIssue>();
         foreach (WebsiteEntry website in _config.Websites)
         {
             ProfileWebsiteSelection selection = View(website.Id);
-            if (selection.Enabled && selection.SelectedIpv4Id is null && selection.SelectedIpv6Id is null)
+            if (!selection.Enabled) continue;
+            if (selection.SelectedIpv4Id is null && selection.SelectedIpv6Id is null)
+            {
                 issues.Add(new SelectionIssue(website.Id, website.Hostname,
-                    $"{website.Hostname} is enabled but has no address assigned, so it will not be mapped."));
+                    $"{website.Hostname} is enabled but has no address assigned, so it will not be mapped.", 50, ConcernKind.NoAddress));
+                continue;
+            }
+            foreach (AddressCandidate address in WebsiteHealth.Assigned(website, selection))
+            {
+                AddressEvidence evidence = WebsiteHealth.Evaluate(address, utcNow, currentProxy);
+                foreach (var (severity, kind, message) in WebsiteHealth.Concerns(evidence, website.Hostname, utcNow))
+                    issues.Add(new SelectionIssue(website.Id, website.Hostname, message, severity, kind));
+            }
         }
-        return issues;
+        return issues.OrderByDescending(i => i.Severity).ToList();
     }
 
     public int EnabledCount => _config.Websites.Count(w => View(w.Id).Enabled);

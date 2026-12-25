@@ -151,6 +151,79 @@ the pass audits, **this file wins**.
   file is removed on the next start. If the folder cannot be written to, Kiitou says so and points
   to the releases page instead.
 
+### Phase 1: trustworthy status (development branch, pending independent audit)
+- **A website's status counts every assigned address.** Home no longer shows only the IPv4 result.
+  Health, freshness (7 days; an expired certificate seen in a test also asks for a retest) and
+  connection (direct or test proxy) are kept apart and combined by fixed rules in
+  `Kiitou.Core/Verification/WebsiteHealth.cs`: any failure shows ("Failed", "Partial Failure (IPv6)",
+  "Failed (IPv4)", with "Retest" when the failing result is old); then "Partially Tested" /
+  "Not Tested"; then "Verification Incomplete"; then "Retest Recommended", "Verified via Proxy" or
+  "Verified". The Failed or Unsafe filter includes partial failures.
+- **Direct and proxy results are stored separately** (`LastDirectAssessment`, `LastProxyAssessment`);
+  `LastAssessment` stays as the latest result. Each result records the proxy the test actually
+  connected through, and a location found for a different connection is not attached to it.
+- **Results carry structured issue codes** (`Issues`, `FlaggedBy`). Warnings are worded from the codes,
+  never by searching the stored text. Results from before 0.9.6 have no codes and are worded generally.
+- **Before applying, Kiitou warns** about assigned addresses that failed (worst first: reputation flag,
+  certificate, connection), were never tested, are out of date, or were only tested through the proxy.
+  Disabled websites are not mentioned. Conflicts and doubtful addresses are reported even when the
+  profile is already applied and nothing needs writing. Kiitou never substitutes another address.
+- **Kiitou records exactly what it applied** (`Hosts.LastAppliedMappings`, `Hosts.LastOperation`),
+  updated only by Apply, Disable and Restore. Comparing it with the file and the screen gives the new
+  states: **Profile Modified** with **Reapply Profile** (Kiitou's lines changed outside Kiitou),
+  **Review Changes** (changed outside Kiitou and edited by you), **Review Mappings** (lines that match
+  no profile, or several equal profiles that cannot be told apart), and **Hosts File Unavailable**
+  (the file cannot be read; nothing is offered). An applied profile with a conflicting line shows an
+  amber **Profile Active · Conflict** badge, worded "Windows may use the other address".
+- **The profile stays locked in every state where Kiitou's mappings are present or unknown.**
+- **The header button re-reads the hosts file when pressed** and asks again if it changed since the
+  screen was drawn.
+- **At startup, Kiitou reconciles its record with the hosts file.** A profile is associated only when
+  exactly one fits (the selected one, the one recorded as applied, or a single match); otherwise the
+  ambiguity is shown and nothing is switched. The same rule now applies after restoring a backup.
+- **Outcomes are reported honestly.** A write that could not be read back is reported as written but
+  unchecked; a helper that stopped unexpectedly as "couldn't confirm whether the hosts file changed";
+  a settings save that failed after the hosts file changed as exactly that. This covers Apply, Disable
+  and Restore.
+- **Settings schema 3.** Settings from 0.9.5 are converted: each stored result is copied into the
+  direct or proxy slot it came from. No issue codes or applied-mapping record are invented; the record
+  is filled in from the hosts file only when the file is byte for byte what Kiitou last wrote.
+
+### Phase 1 remediation (after the independent audit of 3caa587; pending re-audit)
+- **Renaming a website** clears every stored result for it (direct, proxy and legacy); a change of
+  capitalisation only keeps them. A test whose website was renamed, removed or changed while it ran
+  is discarded and reported.
+- **Actions bound to what was reviewed.** Apply, Disable, Reapply, Restore and "Use this profile"
+  carry the hash of the hosts file the user was shown. If the file changes before the action runs,
+  nothing is written and the user is asked to look again.
+- **Honest write outcomes.** The elevated helper separates a failed write from a failed read-back.
+  After a write error it reads the file to find out: unchanged (nothing written), the new text
+  (carry on), something else (reported as differing), or unreadable ("couldn't find out"). Kiitou
+  says nothing changed only when it has checked.
+- **A note before every write.** Kiitou saves a note of the change it is about to make (the hash
+  the file will have) before writing; if the note can't be saved, nothing is written. A write that
+  can't be read back stays an unconfirmed note, never the record of what is applied, until the file
+  can be read: then exactly the expected hash confirms it, and anything else discards it. This also
+  makes a crash or a failed settings save after Apply, Disable or Restore recover correctly.
+- **No silent adoption.** At startup Kiitou only uses evidence: its own noted change, or a file that
+  is byte for byte what it last wrote. Lines that merely match a saved profile are shown ("They match
+  the saved profile ...") and the user may choose "Use ..."; several equal matches are never chosen
+  between.
+- **Every warning shown.** The 12-warning limit is gone. Warnings are counted by kind and listed
+  worst first in one scrollable window ("N issues need your attention"), with Apply Anyway or Cancel;
+  an already-applied profile shows the same list.
+- **Proxy context everywhere.** Failures seen only through the test proxy say so ("Failed via
+  Proxy"). A result from a different proxy, or from a proxy when none is in use now, counts as out of
+  date.
+- **Reading the hosts file.** No more File.Exists: only a file that is genuinely missing reads as
+  empty; other errors are reported. The 5 MB limit is checked before reading.
+- **One comparison rule.** Mappings are compared ignoring order but counting repeats, for both the
+  state and the difference shown.
+- **Unknown test dates** show "Test Date Unknown" and ask for a retest.
+- **Build checks.** The UI tour answers the new windows, checks that a change made while the choice
+  window is open stops the write, and restores the runner's hosts file even if a check fails. The
+  installer test gained a memory watchdog.
+
 ### Not verified
 - AbuseIPDB and VirusTotal were tested only against simulated replies; no account was available.
 - Auto mode following a live change of the Windows setting was not exercised on the build runner.

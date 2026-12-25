@@ -15,7 +15,7 @@ public sealed class HostsChangedException() : IOException("The hosts file was ch
 /// </summary>
 public sealed class HostsFileService
 {
-    private const int MaximumSizeBytes = 5 * 1024 * 1024;
+    public const int MaximumSizeBytes = 5 * 1024 * 1024;
     private static readonly Encoding ByteExact = Encoding.Latin1;
 
     public string HostsPath { get; }
@@ -31,11 +31,25 @@ public sealed class HostsFileService
 
     public static string Decode(byte[] bytes) => ByteExact.GetString(bytes);
 
+    /// <summary>
+    /// Reads the hosts file. Only a file that is genuinely not there reads as empty; any other
+    /// failure (no permission, locked, unreachable folder) is thrown, never taken as "empty".
+    /// </summary>
     public HostsSnapshot Read()
     {
-        byte[] bytes = File.Exists(HostsPath) ? File.ReadAllBytes(HostsPath) : [];
-        if (bytes.Length > MaximumSizeBytes)
-            throw new IOException("The hosts file is larger than 5 MB and will not be modified.");
+        byte[] bytes;
+        try
+        {
+            using var stream = new FileStream(HostsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > MaximumSizeBytes)
+                throw new IOException("The hosts file is larger than 5 MB and will not be modified.");
+            bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+        }
+        catch (FileNotFoundException)
+        {
+            bytes = [];
+        }
         if (bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
             throw new IOException("The hosts file is stored as UTF-16, which Windows does not read reliably. It will not be modified.");
         return new HostsSnapshot(bytes, Decode(bytes), ComputeSha256(bytes));

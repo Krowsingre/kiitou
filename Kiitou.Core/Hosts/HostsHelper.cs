@@ -14,8 +14,14 @@ public enum HostsWriteOutcome
     SuccessFlushFailed = 6,
     /// <summary>The user declined the Windows elevation prompt; nothing was changed.</summary>
     Cancelled = 100,
-    /// <summary>The elevated helper could not be started or ended abnormally.</summary>
-    HelperFailed = 101
+    /// <summary>The elevated helper could not be started or ended abnormally. Whether the file changed is not known.</summary>
+    HelperFailed = 101,
+    /// <summary>The write was reported done, but the file could not be read back to check it.</summary>
+    WrittenUnverified = 102,
+    /// <summary>The write failed part way and the file could not be read to find out what it holds.</summary>
+    OutcomeUnknown = 103,
+    /// <summary>Kiitou could not save its record of the planned change, so it did not change the hosts file.</summary>
+    RecordNotSaved = 104
 }
 
 /// <summary>The only instruction the privileged helper accepts.</summary>
@@ -60,20 +66,34 @@ public static class HostsHelper
         return (int)Execute(request, new HostsFileService(HostsFileService.SystemHostsPath), DnsCache.Flush);
     }
 
-    public static HostsWriteOutcome Execute(HostsHelperRequest request, HostsFileService hosts, Func<bool> flushDns)
+    /// <param name="write">Replaces the write step; for tests only.</param>
+    /// <param name="verify">Replaces the read-back check; for tests only.</param>
+    public static HostsWriteOutcome Execute(HostsHelperRequest request, HostsFileService hosts, Func<bool> flushDns,
+        Action<string, string>? write = null, Func<string, bool>? verify = null)
     {
+        write ??= hosts.Write;
+        verify ??= hosts.Verify;
         if (!TryBuildNewText(request, hosts, out string? newText, out HostsWriteOutcome failure))
             return failure;
 
+        // Before the write: a failure here means the file was not touched.
+        HostsSnapshot current;
         try
         {
-            HostsSnapshot current = hosts.Read();
-            if (!string.Equals(current.Sha256, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                return HostsWriteOutcome.HostsChanged;
-            if (newText == current.Text) return HostsWriteOutcome.Success;
+            current = hosts.Read();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return HostsWriteOutcome.WriteFailed;
+        }
+        if (!string.Equals(current.Sha256, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+            return HostsWriteOutcome.HostsChanged;
+        if (newText == current.Text) return HostsWriteOutcome.Success;
 
-            hosts.Write(newText!, request.ExpectedSha256);
-            if (!hosts.Verify(newText!)) return HostsWriteOutcome.VerifyFailed;
+        // The write itself. If it throws, the file may or may not have changed: look before saying.
+        try
+        {
+            write(newText!, request.ExpectedSha256);
         }
         catch (HostsChangedException)
         {
@@ -81,10 +101,42 @@ public static class HostsHelper
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return HostsWriteOutcome.WriteFailed;
+            HostsWriteOutcome? settled = Settle(hosts, request.ExpectedSha256, newText!);
+            if (settled is not null) return settled.Value;
         }
 
+        // After the write: a failure here does not mean nothing changed.
+        bool verified;
+        try
+        {
+            verified = verify(newText!);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return HostsWriteOutcome.WrittenUnverified;
+        }
+        if (!verified) return HostsWriteOutcome.VerifyFailed;
+
         return flushDns() ? HostsWriteOutcome.Success : HostsWriteOutcome.SuccessFlushFailed;
+    }
+
+    /// <summary>
+    /// After a write threw: the file is unchanged (WriteFailed), holds the new text (null: carry on
+    /// and verify), holds something else (VerifyFailed), or can't be read (OutcomeUnknown).
+    /// </summary>
+    private static HostsWriteOutcome? Settle(HostsFileService hosts, string originalSha256, string newText)
+    {
+        try
+        {
+            HostsSnapshot after = hosts.Read();
+            if (string.Equals(after.Sha256, originalSha256, StringComparison.OrdinalIgnoreCase)) return HostsWriteOutcome.WriteFailed;
+            if (after.Text == newText) return null;
+            return HostsWriteOutcome.VerifyFailed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return HostsWriteOutcome.OutcomeUnknown;
+        }
     }
 
     private static bool TryBuildNewText(

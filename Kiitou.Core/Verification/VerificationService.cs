@@ -25,11 +25,17 @@ public sealed class VerificationService
     }
 
     /// <param name="knownDns">A lookup already made for this hostname, to avoid repeating it.</param>
+    /// <param name="record">Store the result on the address. The session stores it itself, after
+    /// checking that the website was not renamed while the test ran.</param>
     public async Task<AddressAssessment> VerifyAsync(
-        WebsiteEntry website, AddressCandidate address, DnsLookupResult? knownDns, CancellationToken cancellationToken)
+        WebsiteEntry website, AddressCandidate address, DnsLookupResult? knownDns, CancellationToken cancellationToken,
+        bool record = true)
     {
-        DnsLookupResult dns = knownDns ?? await _dns.ResolveAsync(website.Hostname, cancellationToken).ConfigureAwait(false);
-        AddressTestResult test = await _tester.TestAsync(website.Hostname, address.IpAddress, cancellationToken).ConfigureAwait(false);
+        // Every step tests the name as it was when the test started.
+        string hostname = website.Hostname;
+        if (knownDns is not null && !string.Equals(knownDns.Hostname, hostname, StringComparison.OrdinalIgnoreCase)) knownDns = null;
+        DnsLookupResult dns = knownDns ?? await _dns.ResolveAsync(hostname, cancellationToken).ConfigureAwait(false);
+        AddressTestResult test = await _tester.TestAsync(hostname, address.IpAddress, cancellationToken).ConfigureAwait(false);
 
         ReferenceComparison reference = ReferenceComparison.NotAvailable;
         string referenceDetail = "No reply from a DNS-published address was available to compare with.";
@@ -40,7 +46,7 @@ public sealed class VerificationService
             if (referenceAddress is not null)
             {
                 AddressTestResult referenceTest = await _tester
-                    .TestAsync(website.Hostname, referenceAddress, cancellationToken).ConfigureAwait(false);
+                    .TestAsync(hostname, referenceAddress, cancellationToken).ConfigureAwait(false);
                 reference = ReferenceComparer.Compare(test, referenceTest, out referenceDetail);
             }
         }
@@ -48,7 +54,7 @@ public sealed class VerificationService
         ReputationResult reputation;
         try
         {
-            reputation = await _reputation.CheckAsync(website.Hostname, address.IpAddress, cancellationToken).ConfigureAwait(false);
+            reputation = await _reputation.CheckAsync(hostname, address.IpAddress, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException)
         {
@@ -57,7 +63,7 @@ public sealed class VerificationService
 
         AddressAssessment assessment = LegitimacyAssessor.Assess(
             new AssessmentInput(address.IpAddress, test, dns, reference, referenceDetail, reputation), _utcNow());
-        address.LastAssessment = assessment;
+        if (record) address.Record(assessment);
         return assessment;
     }
 

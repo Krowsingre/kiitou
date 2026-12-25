@@ -189,7 +189,8 @@ public partial class MainWindow
         {
             var states = new List<string>();
             bool selected = p.Id == _s.Config.ActiveProfileId;
-            if (selected && _state is ApplyState.Active or ApplyState.ChangesPending) states.Add("Applied");
+            if (selected && _state is ApplyState.Active or ApplyState.ChangesPending or ApplyState.ExternallyModified or ApplyState.ReviewChanges)
+                states.Add("Applied");
             else if (selected) states.Add("Selected");
             if (selected && _s.HasUnsavedChanges) states.Add("unsaved changes");
             return new ProfileRow
