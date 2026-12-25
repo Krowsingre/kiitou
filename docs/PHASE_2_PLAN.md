@@ -219,7 +219,18 @@ minute.
 
 ### 4.6 Notices
 
-A strip under the header, in the warning colour. **Dismissing hides the strip only: the issue stays
+A strip under the header, in the warning colour (the user chose this over a footer-only line after
+seeing both mocked up on a real screenshot).
+
+**Layout:** the strip sits at the top of the page area, aligned with the page's left and right edges
+(the sidebar does not move), with the same 12 px gap above and below as the rest of the page; the page
+content moves down to make room, and the list becomes that much shorter. Height 28 px, rounded
+corners, amber outline on a faint amber fill. Left: the warning icon, the message in semibold, then the
+detail in muted text (for example "media.example.com now maps to 151.101.65.70"). Right: **Review**
+(accent button) where the table below offers it, **Details** (normal button), and a dismiss **×**.
+The layout check covers the strip at the fixed window size with the longest message.
+
+ **Dismissing hides the strip only: the issue stays
 visible in the badge count and on the Hosts File page until it is resolved.** Only the latest notice
 is shown; nothing piles up. If Kiitou is in the tray, the notice waits until it is opened.
 
@@ -379,5 +390,6 @@ Taken from the audit's recommendations, unless you say otherwise:
 | Notices | Dismissible; the issue stays visible until resolved |
 | Automatic reapply or address replacement | Never |
 
-**One open question for you:** notices as a new strip under the header (proposed), or only in the
-existing footer message line (smaller, easier to miss)?
+| Where notices appear | A strip under the header (chosen by the user on 2026-12-25, over a footer-only line) |
+
+There are no open questions.
