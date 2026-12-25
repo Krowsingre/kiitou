@@ -648,9 +648,9 @@
                                         <CheckBox x:Name="TrayOption" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"
                                                   Click="TrayOption_Click" ToolTip="Kiitou hides to the system tray when minimized."/>
                                         <TextBlock Grid.Row="1" Text="Watch the hosts file for changes" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                   Margin="0,8,0,0" ToolTip="{Binding ToolTip, ElementName=WatchOption}"/>
+                                                   Margin="0,4,0,0" ToolTip="{Binding ToolTip, ElementName=WatchOption}"/>
                                         <CheckBox x:Name="WatchOption" Grid.Row="1" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"
-                                                  Margin="0,8,0,0" Click="WatchOption_Click"/>
+                                                  Margin="0,4,0,0" Click="WatchOption_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
