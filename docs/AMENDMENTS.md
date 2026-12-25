@@ -151,7 +151,7 @@ the pass audits, **this file wins**.
   file is removed on the next start. If the folder cannot be written to, Kiitou says so and points
   to the releases page instead.
 
-### Phase 1: trustworthy status (development branch, pending independent audit)
+### Phase 1: trustworthy status (Kiitou 0.9.6)
 - **A website's status counts every assigned address.** Home no longer shows only the IPv4 result.
   Health, freshness (7 days; an expired certificate seen in a test also asks for a retest) and
   connection (direct or test proxy) are kept apart and combined by fixed rules in
@@ -189,7 +189,7 @@ the pass audits, **this file wins**.
   direct or proxy slot it came from. No issue codes or applied-mapping record are invented; the record
   is filled in from the hosts file only when the file is byte for byte what Kiitou last wrote.
 
-### Phase 1 remediation (after the independent audit of 3caa587; pending re-audit)
+### Phase 1 remediation (after the independent audit of 3caa587; Kiitou 0.9.6)
 - **Renaming a website** clears every stored result for it (direct, proxy and legacy); a change of
   capitalisation only keeps them. A test whose website was renamed, removed or changed while it ran
   is discarded and reported.
@@ -224,7 +224,43 @@ the pass audits, **this file wins**.
   window is open stops the write, and restores the runner's hosts file even if a check fails. The
   installer test gained a memory watchdog.
 
+### Phase 2: applied mapping integrity (approved 2026-12-24, Kiitou 0.9.7)
+Built to `docs/PHASE_2_PLAN.md`.
+- **What Windows returns.** After applying, reapplying, restoring or adopting, Kiitou asks Windows'
+  own resolver about each line it wrote, for that line's address family only. Results: Matches,
+  Multiple addresses (the mapped address and others; the order is never treated as evidence),
+  Resolution mismatch, No address returned, Check unavailable, Not checked, Check outdated (after
+  10 minutes). A result belongs to its hostname, family, expected address, the hosts lines for
+  that name, and the network; any change discards it, and late answers for an older state are
+  dropped. Lookups are deduplicated, 4 at a time, 2 seconds each, 20 seconds a pass, cancellable,
+  and shown as they arrive. "Recheck Windows" is on Inspector and the Hosts File page.
+- **Watching the hosts file** is on by default (Settings > System). Events are debounced (0.5 s),
+  checked every 2 s during a continuous storm, and the contents are compared in full every 60 s as
+  a fallback. Watcher errors, overflows and resume from sleep recreate the watcher and read again
+  at once. Events during Kiitou's own write are noted, never dropped, and a full read follows
+  every operation whatever its outcome. Nothing is ever rewritten automatically.
+- **One reading for every screen.** The file is read once in the background; Home, the header,
+  Inspector, the Hosts File page and the footer draw from that reading.
+- **Notice strip** (owner's choice A): under the header, above the page. Kiitou's lines removed or
+  changed outside Kiitou (Review, Details), a conflicting line, a Windows mismatch, or an
+  unreadable file. Lines for other names produce nothing. Dismissing hides that notice only.
+- **Badge:** "Profile Active · N issues" counts file integrity, address health and Windows
+  resolution separately; amber, red if an applied address failed.
+
+Deviations from the plan:
+- The badge stays non-clickable (the owner's earlier decision). The categories are in its tooltip
+  and on the Hosts File page instead.
+- The strip is hidden on Settings, whose cards fill the page and can't shrink.
+- The note about Windows possibly asking the DNS server is in the setting's tooltip, for the same
+  reason.
+- Safety re-checks inside profile switching, deleting and saving still read the file at the
+  moment of the click, as in Phase 1. Screen refreshes never read it on the window's thread.
+- After resume or a network change, Windows results are discarded but not rechecked
+  automatically; the next operation or "Recheck Windows" checks again.
+
 ### Not verified
+- How the real watcher behaves when Microsoft Defender or another program rewrites the hosts file
+  on your PC. The build tests a script editing the file while Kiitou is open.
 - AbuseIPDB and VirusTotal were tested only against simulated replies; no account was available.
 - Auto mode following a live change of the Windows setting was not exercised on the build runner.
 - An update downloaded from a real release and installed end to end. The build tests the whole

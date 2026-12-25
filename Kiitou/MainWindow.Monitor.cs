@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Threading;
 using Kiitou.Hosts;
+using Kiitou.Models;
 using Kiitou.Network;
 using Kiitou.Session;
 using Kiitou.Verification;
