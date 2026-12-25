@@ -594,7 +594,16 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     if (-not (Get-HostsText).StartsWith($hostsBefore.TrimEnd("`r", "`n"))) { throw "Unrelated hosts content changed while applying" }
     # After applying, Kiitou asks Windows about its lines and reports it in the footer. What the
     # runner returns is printed rather than assumed.
-    Wait-Until { (Find-ById $p "FooterMessage").Current.Name -like "*Windows*" } "the Windows check reported in the footer after applying" $p 60
+    try {
+        Wait-Until { (Find-ById $p "FooterMessage").Current.Name -like "*Windows*" } "the Windows check reported in the footer after applying" $p 60
+    } catch {
+        Write-Host "  footer: $((Find-ById $p 'FooterMessage').Current.Name)"
+        Select-Nav $p "NavHosts"
+        Write-Host "  hosts page: $((Find-ById $p 'HostsSummary').Current.Name)"
+        Write-Host "  check note: $((Find-ById $p 'HostsCheckNote').Current.Name)"
+        Save-Shot $p "failure-hosts-page"
+        throw
+    }
     Write-Host "  footer after the Windows check: $((Find-ById $p 'FooterMessage').Current.Name)"
     Save-Shot $p "e2e-1-applied"
     Write-Host "  applied through the UI: 4 mappings written, resolved by Windows, returned to Home, profile list locked"

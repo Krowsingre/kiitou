@@ -25,6 +25,10 @@ public partial class MainWindow
     private string _networkContext = "";
     private bool _checkAfterNextReading;
     private string? _afterCheckMessage;
+    // The footer message of the last operation, and what Windows returned after it. The note is
+    // added whenever the footer still shows that message, whichever finished first.
+    private string? _footerAppendTo;
+    private string? _footerWindowsNote;
     private string? _dismissedNotice;
     private HostsNotice? _notice;
     private HostsNotice? _layoutNotice;
@@ -92,6 +96,8 @@ public partial class MainWindow
         _checkCancel?.Cancel();
         _checkCancel = null;
         _checkNote = null;
+        _footerAppendTo = null;
+        _footerWindowsNote = null;
         _resolution.Clear();
         _monitor.BeginOperation();
     }
@@ -154,7 +160,8 @@ public partial class MainWindow
         if (_afterCheckMessage is { } applied)
         {
             _afterCheckMessage = null;
-            _message = applied + " " + WindowsFooterText();
+            _footerAppendTo = applied;
+            _footerWindowsNote = WindowsFooterText();
         }
         RefreshAll();
     }

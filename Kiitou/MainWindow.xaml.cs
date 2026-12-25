@@ -461,6 +461,8 @@ public partial class MainWindow : Window
             _ => "none"
         };
         FooterMessage.Text = _message ?? "Applied: " + applied;
+        if (_message is not null && _message == _footerAppendTo && !string.IsNullOrEmpty(_footerWindowsNote))
+            FooterMessage.Text = _message + " " + _footerWindowsNote;
         FooterMessage.ToolTip = FooterMessage.Text;
     }
 
