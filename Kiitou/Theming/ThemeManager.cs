@@ -54,6 +54,7 @@ public static class ThemeManager
         theme["AccentHover"] = Brush(hover);
         theme["AccentText"] = Brush(onAccent);
         theme["AccentSoft"] = Brush(accent, IsDark ? (byte)0x59 : (byte)0x38);
+        theme["WarningSoft"] = Brush((IsDark ? Dark : Light)["Warning"], IsDark ? (byte)0x22 : (byte)0x1C);
 
         var merged = Application.Current.Resources.MergedDictionaries;
         if (merged.Count > 0) merged[0] = theme;

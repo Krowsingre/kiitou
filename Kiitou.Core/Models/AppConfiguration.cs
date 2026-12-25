@@ -62,6 +62,8 @@ public sealed class AppSettings
     public bool MinimizeToTray { get; set; }
     /// <summary>Ask Quad9 whether it lists a website's hostname as malicious. Sends the hostname to Quad9.</summary>
     public bool UseQuad9 { get; set; } = true;
+    /// <summary>Watch the hosts file for changes while Kiitou is open. A missing value reads as on.</summary>
+    public bool WatchHostsFile { get; set; } = true;
     /// <summary>Ask GitHub for a newer version a few seconds after Kiitou opens.</summary>
     public bool CheckUpdates { get; set; } = true;
     /// <summary>Install a newer version found at startup without asking. Needs <see cref="CheckUpdates"/>.</summary>

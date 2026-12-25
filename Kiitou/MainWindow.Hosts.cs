@@ -22,7 +22,11 @@ public partial class MainWindow
     private void RefreshHosts(HostsStatus status)
     {
         var lines = new List<string>();
-        if (status.ReadError is not null)
+        if (_reading is null)
+        {
+            lines.Add("Reading the Windows hosts file...");
+        }
+        else if (status.ReadError is not null)
         {
             lines.Add("The Windows hosts file could not be read: " + status.ReadError);
         }
@@ -53,17 +57,24 @@ public partial class MainWindow
                 lines.Add("Kiitou's section markers have been altered. Only lines tagged \"# Kiitou\" inside the section will be replaced.");
             foreach (HostsConflict conflict in status.Conflicts)
                 lines.Add($"Conflict: line {conflict.Existing.LineNumber} also maps {conflict.Existing.Hostname} to {conflict.Existing.IpAddress}. Windows may use that address instead of Kiitou's {conflict.Desired.IpAddress}.");
+
+            // What Windows returned for Kiitou's lines, and the issues behind the badge's count.
+            if (status.ManagedMappingCount > 0)
+            {
+                DateTime now = DateTime.UtcNow;
+                var views = _resolution.Views(now);
+                string windows = _resolution.Summarize(now).Text;
+                var findings = views.Where(v => ResolutionRules.IsIssue(v.Outcome)).Take(3)
+                    .Select(v => $"{v.Key.Hostname} ({v.Key.Family}): {Describe(v)}").ToList();
+                lines.Add(findings.Count == 0 ? windows : windows + " " + string.Join("; ", findings) + ".");
+                if (status.State == ApplyState.Active)
+                    lines.Add("Issues: " + HostsNotices.Issues(status, _s.AppliedHealth(status, now), _resolution.Summarize(now)).Grouped);
+            }
         }
         HostsSummary.Text = string.Join("\n", lines);
 
-        try
-        {
-            HostsText.Text = _s.ReadHostsText();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            HostsText.Text = "";
-        }
+        // The text shown is the reading every other screen uses; this page does not read the file.
+        HostsText.Text = _reading?.Snapshot?.Text ?? "";
 
         string? keep = (BackupList.SelectedItem as NamedItem)?.Path;
         var backups = new List<NamedItem>();
@@ -90,7 +101,8 @@ public partial class MainWindow
             : backups.FirstOrDefault(b => b.Path == keep) ?? newest;
     }
 
-    private void HostsRefresh_Click(object sender, RoutedEventArgs e) => RefreshAll();
+    /// <summary>Reads the hosts file again in the background; every screen updates from that reading.</summary>
+    private void HostsRefresh_Click(object sender, RoutedEventArgs e) => _ = _monitor.RefreshAsync();
 
     private async Task RunHostsOperationAsync(string description, Func<HostsOperationResult> operation, string successText)
     {
@@ -102,6 +114,9 @@ public partial class MainWindow
         _busy = true;
         SetMessage(description);
         string? done = null;
+        // Kiitou's own write: the watcher notes events instead of acting on them, and a fresh
+        // reading (and a Windows check of whatever is applied) follows whatever the outcome.
+        BeginHostsOperation();
         try
         {
             HostsOperationResult result = await Task.Run(operation);
@@ -115,6 +130,8 @@ public partial class MainWindow
         finally
         {
             _busy = false;
+            _afterCheckMessage = done;
+            await EndHostsOperationAsync(checkWindows: true);
             _message = done;
             RefreshAll();
         }
@@ -128,7 +145,7 @@ public partial class MainWindow
             return;
         }
         // Bound to the hosts file as it is when you agree: if it changes before the restore runs, nothing is written.
-        string? reviewed = _s.GetHostsStatus().FileSha256;
+        string? reviewed = (await FreshStatusAsync()).FileSha256;
         if (reviewed is null)
         {
             Warn("The hosts file can't be read right now, so Kiitou won't replace it.");
@@ -214,6 +231,10 @@ public partial class MainWindow
         ModeBox.SelectedItem = ModeChoices.FirstOrDefault(
             c => string.Equals(c.Key, _s.Config.Theme.Mode, StringComparison.OrdinalIgnoreCase)) ?? ModeChoices[0];
         TrayOption.IsChecked = _s.Config.Settings.MinimizeToTray;
+        WatchOption.IsChecked = _s.Config.Settings.WatchHostsFile;
+        WatchOption.ToolTip = "Kiitou notices changes to the hosts file while it is open, and asks Windows which addresses it " +
+            "returns for Kiitou's lines after a change. Those lookups use the computer's own resolver: names in the hosts file " +
+            "are answered locally, but Windows may ask your DNS server for a name it can't answer itself. No other service is contacted.";
 
         Quad9Option.IsChecked = _rep.UseQuad9;
         for (int slot = 0; slot < ReputationSettings.KeySlotCount; slot++) RefreshSlot(slot);

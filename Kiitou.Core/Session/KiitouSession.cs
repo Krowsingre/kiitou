@@ -51,6 +51,13 @@ public sealed record HostsStatus(
     /// <summary>The hash of the hosts file this status was read from, to bind a later action to it.</summary>
     public string? FileSha256 { get; init; }
 
+    /// <summary>The file's managed and unmanaged lines, as read. Null when it could not be read.</summary>
+    public HostsAnalysis? Analysis { get; init; }
+
+    /// <summary>The status for a hosts file that could not be read: unknown, never "empty".</summary>
+    public static HostsStatus Unreadable(string error) =>
+        new(0, false, false, false, [], error, ApplyState.Unavailable);
+
     /// <summary>
     /// While Kiitou's mappings are present, or their state is not known, the selected profile cannot
     /// be switched, deleted or replaced.
@@ -445,18 +452,43 @@ public sealed class KiitouSession
         }
     }
 
+    /// <summary>Reads the hosts file now and works out the status. Used for the checks made when a button is clicked.</summary>
     public HostsStatus GetHostsStatus()
     {
+        HostsSnapshot snapshot;
         try
         {
+            snapshot = _hosts.Read();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Unknown is not the same as empty: nothing is offered until the file can be read.
+            return HostsStatus.Unreadable(ex.Message);
+        }
+        return StatusFrom(snapshot);
+    }
+
+    /// <summary>Reads the hosts file only, touching nothing else. Safe to call from a background thread.</summary>
+    public HostsSnapshot ReadHostsSnapshot() => _hosts.Read();
+
+    /// <summary>The hosts file Kiitou manages.</summary>
+    public string HostsPath => _hosts.HostsPath;
+
+    /// <summary>
+    /// The status from a reading already made (by the background monitor): reads nothing, so the
+    /// window can draw every screen from one reading.
+    /// </summary>
+    public HostsStatus StatusFrom(HostsSnapshot snapshot)
+    {
+        {
             IReadOnlyList<HostsMapping> saved = Profiles.BuildMappings(Config.ActiveProfileId);
-            HostsApplyPreview preview = _hosts.Preview(saved, Config.Hosts.LastWrittenSha256);
+            HostsApplyPreview preview = HostsApplyService.PreviewFrom(snapshot, saved, Config.Hosts.LastWrittenSha256);
             if (Config.Hosts.Pending is not null)
             {
                 // A change Kiitou started but couldn't confirm: settle it now the file can be read.
                 ResolvePending(preview.Snapshot);
                 TrySave();
-                preview = _hosts.Preview(saved, Config.Hosts.LastWrittenSha256);
+                preview = HostsApplyService.PreviewFrom(snapshot, saved, Config.Hosts.LastWrittenSha256);
             }
             IReadOnlyList<HostsMapping> managed = preview.Analysis.ManagedMappings;
             IReadOnlyList<HostsMapping>? baseline = Config.Hosts.LastAppliedMappings;
@@ -490,14 +522,35 @@ public sealed class KiitouSession
                 MatchingProfiles = state is ApplyState.UnknownMappings or ApplyState.ExternallyModified or ApplyState.ReviewChanges
                     ? ProfilesMatching(managed)
                     : [],
-                FileSha256 = preview.Snapshot.Sha256
+                FileSha256 = preview.Snapshot.Sha256,
+                Analysis = preview.Analysis
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+    }
+
+    /// <summary>
+    /// The test status of each website as it is in the hosts file now: for every name in Kiitou's
+    /// lines, the stored results of exactly the addresses those lines map it to. An address Kiitou
+    /// has no record of counts as not tested.
+    /// </summary>
+    public IReadOnlyList<WebsiteSummary> AppliedHealth(HostsStatus status, DateTime utcNow)
+    {
+        var summaries = new List<WebsiteSummary>();
+        string? proxy = ProxyEndpoint;
+        foreach (var group in status.ManagedMappings.GroupBy(m => m.Hostname, StringComparer.OrdinalIgnoreCase))
         {
-            // Unknown is not the same as empty: nothing is offered until the file can be read.
-            return new HostsStatus(0, false, false, false, [], ex.Message, ApplyState.Unavailable);
+            WebsiteEntry? website = Catalog.Websites.FirstOrDefault(w => string.Equals(w.Hostname, group.Key, StringComparison.OrdinalIgnoreCase));
+            var evidence = new List<AddressEvidence>();
+            foreach (HostsMapping mapping in group)
+            {
+                AddressCandidate? address = website?.Addresses.FirstOrDefault(a => string.Equals(a.IpAddress, mapping.IpAddress, StringComparison.OrdinalIgnoreCase));
+                if (address is not null) evidence.Add(WebsiteHealth.Evaluate(address, utcNow, proxy));
+            }
+            summaries.Add(evidence.Count == group.Count()
+                ? WebsiteHealth.Summarize(evidence)
+                : new WebsiteSummary(WebsiteState.NotTested, "Not Tested", StatusTone.Muted, evidence));
         }
+        return summaries;
     }
 
     /// <summary>The proxy tests go through now, as "host:port", or null for a direct connection.</summary>

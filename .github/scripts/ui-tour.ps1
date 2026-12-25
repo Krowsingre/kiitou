@@ -592,20 +592,28 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     $resolved = [System.Net.Dns]::GetHostAddresses("media.example.com") | ForEach-Object { $_.ToString() }
     if ($resolved -notcontains "151.101.65.69") { throw "Windows did not resolve the applied mapping (got: $resolved)" }
     if (-not (Get-HostsText).StartsWith($hostsBefore.TrimEnd("`r", "`n"))) { throw "Unrelated hosts content changed while applying" }
+    # After applying, Kiitou asks Windows about its lines and reports it in the footer. What the
+    # runner returns is printed rather than assumed.
+    Wait-Until { (Find-ById $p "FooterMessage").Current.Name -like "*Windows*" } "the Windows check reported in the footer after applying" $p 60
+    Write-Host "  footer after the Windows check: $((Find-ById $p 'FooterMessage').Current.Name)"
     Save-Shot $p "e2e-1-applied"
     Write-Host "  applied through the UI: 4 mappings written, resolved by Windows, returned to Home, profile list locked"
 
-    # Kiitou's own line changed outside Kiitou, while the screen still shows the old state: the
-    # button re-reads the file first and says so instead of acting on what the screen showed.
+    # Kiitou's own line changed outside Kiitou, with Kiitou open and nothing clicked: the watcher
+    # notices, the notice strip appears and the badge changes within the normal target (5 seconds).
     $applied = Get-HostsText
-    Set-HostsText ($applied.Replace("151.101.65.69 media.example.com", "151.101.65.70 media.example.com"))
-    Invoke-Button $p "ApplyButton"
-    $notice = Click-Dialog $p "OK"
-    if ($notice -notlike "*changed since*") { throw "Expected a notice that the hosts file changed, saw: $notice" }
-    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after an outside change" $p
+    $changed = $applied.Replace("151.101.65.69 media.example.com", "151.101.65.70 media.example.com")
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    Set-HostsText $changed
+    Wait-Until { (Get-Button $p) -eq "Reapply Profile" } "button 'Reapply Profile' after an outside change, with no click" $p 20
+    $seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1)
+    Write-Host "  outside change shown after $seconds s, with no click"
+    if ($seconds -gt 5) { Save-Shot $p "failure"; throw "The outside change took $seconds s to show; the target is 5 s" }
+    $noticeText = (Find-ById $p "NoticeText").Current.Name
+    if ($noticeText -notlike "*applied address was changed outside Kiitou*") { Save-Shot $p "failure"; throw "Unexpected notice: '$noticeText'" }
     if ((Get-Badge) -ne "Profile Modified") { throw "Expected the badge 'Profile Modified', saw '$(Get-Badge)'" }
     if ((Find-ById $p "ProfilePicker").Current.IsEnabled) { throw "The profile list must stay locked while Kiitou's lines are changed" }
-    if ((Get-ManagedCount) -ne 4) { throw "Kiitou changed the hosts file on its own after an outside change" }
+    if ((Get-HostsText) -cne $changed) { throw "Kiitou changed the hosts file on its own after an outside change" }
     Save-Shot $p "e2e-1b-modified"
 
     # The file changes again while the choice window is open: choosing Reapply then writes nothing.
@@ -630,21 +638,40 @@ if ($env:GITHUB_ACTIONS -eq "true" -and $elevated) {
     [void](Answer-Choice $p "Apply Anyway")
     Wait-Until { (Get-HostsText).Contains("151.101.65.69 media.example.com # Kiitou") } "the original mapping written again" $p
     Wait-Until { (Get-Button $p) -eq "Disable Profile" } "button 'Disable Profile' after reapplying" $p
-    if ((Get-Badge) -ne "Profile Active") { throw "Expected the badge 'Profile Active' after reapplying, saw '$(Get-Badge)'" }
-    Write-Host "  outside change detected on click, shown as Profile Modified, and reapplied through the choice window"
+    if ((Get-Badge) -notlike "Profile Active*") { throw "Expected the badge 'Profile Active' after reapplying, saw '$(Get-Badge)'" }
+    Wait-Until { (Find-ById $p "FooterMessage").Current.Name -like "*Windows*" } "the Windows check after reapplying" $p 60
+    $activeBadge = Get-Badge
+    Write-Host "  outside change noticed with no click, shown as Profile Modified, and reapplied through the choice window; badge now '$activeBadge'"
 
-    # A line Kiitou didn't write maps the same hostname elsewhere: still applied, but amber.
+    # A line Kiitou didn't write maps the same hostname elsewhere: still applied, one more issue, and a notice.
     $applied = Get-HostsText
-    Set-HostsText ($applied.TrimEnd("`r", "`n") + "`r`n203.0.113.50 media.example.com`r`n")
-    Refresh-View $p
-    $conflictBadge = "Profile Active $([char]0x00B7) Conflict"
-    Wait-Until { (Get-Badge) -eq $conflictBadge } "the badge '$conflictBadge'" $p
+    $withConflict = $applied.TrimEnd("`r", "`n") + "`r`n203.0.113.50 media.example.com`r`n"
+    Set-HostsText $withConflict
+    Wait-Until { $n = Find-ById $p "NoticeText"; $null -ne $n -and $n.Current.Name -like "*Another hosts entry maps media.example.com*" } "the notice about the conflicting line" $p 20
+    Wait-Until { (Get-Badge) -like "Profile Active $([char]0x00B7) *issue*" -and (Get-Badge) -ne $activeBadge } "the badge to count the conflicting line" $p 20
     if ((Get-Button $p) -ne "Disable Profile") { throw "A conflict must not change the button, saw '$(Get-Button $p)'" }
+    if ((Get-HostsText) -cne $withConflict) { throw "Kiitou rewrote the hosts file after a conflicting line was added" }
     Save-Shot $p "e2e-1d-conflict"
+    Start-Sleep -Seconds 3
+    Select-Nav $p "NavHosts"
+    $windowsLine = ((Find-ById $p "HostsSummary").Current.Name -split "`n") | Where-Object { $_ -like "Windows*" }
+    Write-Host "  conflicting line: badge '$(Get-Badge)'; $windowsLine"
+    Save-Shot $p "e2e-1d-hosts-page"
+    Select-Nav $p "NavHome"
     Set-HostsText $applied
-    Refresh-View $p
-    Wait-Until { (Get-Badge) -eq "Profile Active" } "the badge 'Profile Active' once the conflict is gone" $p
-    Write-Host "  conflicting line shown as '$conflictBadge'"
+    Wait-Until { $n = Find-ById $p "NoticeText"; $null -eq $n -or $n.Current.Name -notlike "*Another hosts entry*" } "the conflict notice to clear" $p 20
+    Wait-Until { (Get-Badge) -like "Profile Active*" } "the badge 'Profile Active' once the conflict is gone" $p
+
+    # A line for another name: no notice, and nothing rewritten.
+    $unrelated = $applied.TrimEnd("`r", "`n") + "`r`n10.0.0.6 unrelated.lan`r`n"
+    Set-HostsText $unrelated
+    Start-Sleep -Seconds 3
+    $n = Find-ById $p "NoticeText"
+    if ($null -ne $n -and $n.Current.Name -notlike "*Windows returned*") { Save-Shot $p "failure"; throw "An unrelated line produced a notice: $($n.Current.Name)" }
+    if ((Get-HostsText) -cne $unrelated) { throw "Kiitou rewrote the hosts file after an unrelated change" }
+    if ((Get-Button $p) -ne "Disable Profile") { throw "An unrelated line changed the button to '$(Get-Button $p)'" }
+    Set-HostsText $applied
+    Write-Host "  unrelated line: no notice, nothing rewritten"
 
     # The hosts file can't be read: nothing is offered and the profile stays locked.
     $lock = [System.IO.File]::Open($hostsPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)

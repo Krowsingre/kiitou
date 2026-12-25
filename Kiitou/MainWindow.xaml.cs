@@ -49,6 +49,7 @@ public partial class MainWindow : Window
         ApplyNavOrder();
         RestoreWindowPosition();
         StartUpdates();
+        StartMonitor();
         _ready = true;
         RefreshAll();
 
@@ -191,7 +192,8 @@ public partial class MainWindow : Window
         _refreshing = true;
         try
         {
-            HostsStatus status = _s.GetHostsStatus();
+            // Drawn from the latest background reading; nothing here reads the hosts file.
+            HostsStatus status = CurrentStatus();
             RefreshHeader(status);
             RefreshHome();
             RefreshWebsites();
@@ -200,6 +202,8 @@ public partial class MainWindow : Window
             RefreshHosts(status);
             RefreshNetwork();
             RefreshSettings();
+            RefreshWindowsLines(status);
+            RefreshNotice(status);
             RefreshFooter(status);
         }
         finally
@@ -277,20 +281,35 @@ public partial class MainWindow : Window
         ApplyButton.Margin = new Thickness(0, 0, 12, 0);
         ApplyButton.Padding = new Thickness(14, 7, 14, 7);
         ApplyButton.ToolTip = tip;
+        if (_reading is null) ApplyButton.IsEnabled = false;
+        RefreshBadge(status);
+    }
 
-        // One badge. Green only when the hosts file holds exactly this profile with nothing
-        // overriding it; amber when it is applied but something needs attention; red when the
-        // hosts file cannot be checked; grey when no profile is applied.
+    /// <summary>
+    /// One badge summarising four independent categories (profile, file integrity, address health,
+    /// Windows resolution). Green only when the hosts file holds exactly this profile and no category
+    /// has an issue; amber with a count when something needs attention, red if an applied address
+    /// failed; red when the hosts file can't be read; grey when no profile is applied.
+    /// </summary>
+    private void RefreshBadge(HostsStatus status)
+    {
+        DateTime now = DateTime.UtcNow;
+        IssueSummary issues = status.State == ApplyState.Active
+            ? HostsNotices.Issues(status, _s.AppliedHealth(status, now), _resolution.Summarize(now))
+            : new IssueSummary([]);
+        string issueText = issues.Count == 1 ? "1 issue" : $"{issues.Count} issues";
         string conflictText = status.Conflicts.Count > 0
             ? $" {status.Conflicts.Count} other hosts entr{(status.Conflicts.Count == 1 ? "y maps" : "ies map")} the same hostname to a different address, so Windows may use that address instead."
             : "";
         string damagedText = status.BlockDamaged ? " Kiitou's section markers in the hosts file were altered." : "";
-        (string label, string badgeGlyph, string tone, bool lit, string badgeTip) = _state switch
+        (string label, string badgeGlyph, string tone, bool lit, string badgeTip) = status.State switch
         {
-            ApplyState.Active when status.HasIntegrityWarning =>
-                (status.Conflicts.Count > 0 ? "Profile Active \u00B7 Conflict" : "Profile Active \u00B7 Altered", "\uE7BA", "Warning", true,
-                 "This profile's mappings are in the hosts file, but they may not all take effect." + conflictText + damagedText),
-            ApplyState.Active => ("Profile Active", "\uE73E", "Success", true, "The hosts file contains exactly this profile's mappings."),
+            _ when _reading is null => ("Checking\u2026", "\uE72C", "Muted", false, "Kiitou is reading the hosts file."),
+            ApplyState.Active when issues.Count > 0 =>
+                ("Profile Active \u00B7 " + issueText, "\uE7BA", issues.AnyFailure ? "Danger" : "Warning", true,
+                 "This profile's mappings are in the hosts file. " + issues.Grouped + conflictText + damagedText),
+            ApplyState.Active => ("Profile Active", "\uE73E", "Success", true,
+                "The hosts file contains exactly this profile's mappings, and nothing needs attention."),
             ApplyState.ExternallyModified or ApplyState.ReviewChanges =>
                 ("Profile Modified", "\uE7BA", "Warning", true, "Kiitou's lines in the hosts file no longer match what Kiitou applied." + conflictText),
             ApplyState.Unavailable => ("Hosts File Unavailable", "\uE783", "Danger", true,
@@ -421,7 +440,10 @@ public partial class MainWindow : Window
         {
             bool problem = status.ReadError is not null || status.BlockDamaged || status.Conflicts.Count > 0 ||
                 status.State is ApplyState.ExternallyModified or ApplyState.ReviewChanges || status.MappingsRemovedExternally;
-            FooterHosts.Text = status.ReadError is not null
+            if (_reading is null) problem = false;
+            FooterHosts.Text = _reading is null
+                ? "Checking\u2026"
+                : status.ReadError is not null
                 ? "Could not be read"
                 : status.ManagedMappingCount == 0
                     ? "No Kiitou mappings"
@@ -439,6 +461,7 @@ public partial class MainWindow : Window
             _ => "none"
         };
         FooterMessage.Text = _message ?? "Applied: " + applied;
+        FooterMessage.ToolTip = FooterMessage.Text;
     }
 
     // ---- Navigation --------------------------------------------------------------------
@@ -475,6 +498,7 @@ public partial class MainWindow : Window
         if (item is not null && !ReferenceEquals(Nav.SelectedItem, item)) Nav.SelectedItem = item;
         if (!_busy) _message = null;
         RefreshAll();
+        if (_ready) _ = _monitor.RunAsync("view", force: false);
     }
 
     // ---- Header ------------------------------------------------------------------------
@@ -512,8 +536,10 @@ public partial class MainWindow : Window
         // Act on the hosts file as it is now, not as the screen last showed it. Every action
         // below is bound to this reading (its hash): if the file changes before the action is
         // carried out, nothing is written.
-        HostsStatus now = _s.GetHostsStatus();
-        if (now.State != _state || !HostsMappingSets.Same(now.ManagedMappings, _shownManaged))
+        ApplyState shownState = _state;
+        IReadOnlyList<HostsMapping> shownManaged = _shownManaged;
+        HostsStatus now = await FreshStatusAsync();
+        if (now.State != shownState || !HostsMappingSets.Same(now.ManagedMappings, shownManaged))
         {
             _message = null;
             RefreshAll();
@@ -598,6 +624,9 @@ public partial class MainWindow : Window
         {
             _s.AdoptMappings(profile.Id, reviewed);
             _message = $"Kiitou's lines in the hosts file are now recorded as \"{profile.Name}\". Nothing was written.";
+            _resolution.Clear();
+            _checkAfterNextReading = true;
+            _ = _monitor.RefreshAsync();
         }
         catch (CatalogException ex)
         {
@@ -639,6 +668,7 @@ public partial class MainWindow : Window
     {
         string? done = null;
         bool leaveEditing = false;
+        bool wrote = false;
         try
         {
             if (_s.HasUnsavedChanges) _s.SaveToCurrentProfile();
@@ -688,6 +718,8 @@ public partial class MainWindow : Window
 
             _busy = true;
             SetMessage("Applying profile to the hosts file...");
+            BeginHostsOperation();
+            wrote = true;
             HostsOperationResult result = await Task.Run(() => _s.Apply(preview));
             _busy = false;
             int count = preview.Desired.Count;
@@ -706,6 +738,11 @@ public partial class MainWindow : Window
         finally
         {
             _busy = false;
+            if (wrote)
+            {
+                _afterCheckMessage = done;
+                await EndHostsOperationAsync(checkWindows: true);
+            }
             if (leaveEditing) ShowView(HomeView);
             _message = done;
             RefreshAll();

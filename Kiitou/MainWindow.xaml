@@ -96,7 +96,42 @@
                 </ListBox>
             </Border>
 
-            <Grid x:Name="ContentHost" Grid.Column="1" Margin="12">
+            <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Notice strip: an outside change, a conflict or a Windows finding. Dismissing hides it;
+                 the issue stays in the badge and on the Hosts File page until it is resolved. -->
+            <Border x:Name="NoticeStrip" Margin="12,12,12,0" Height="28" CornerRadius="6" BorderThickness="1"
+                    BorderBrush="{DynamicResource Warning}" Background="{DynamicResource WarningSoft}" Visibility="Collapsed">
+                <Grid Margin="10,0,4,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE7BA;" Foreground="{DynamicResource Warning}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="NoticeText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                        <Run x:Name="NoticeMessage" FontWeight="SemiBold"/>
+                        <Run x:Name="NoticeDetail" Foreground="{DynamicResource Muted}"/>
+                    </TextBlock>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button x:Name="NoticeBarReview" Style="{StaticResource AccentBtn}" Content="Review" MinHeight="0" Height="20"
+                                Padding="10,0" Margin="0,0,6,0" FontSize="12" Click="NoticeReview_Click"/>
+                        <Button x:Name="NoticeBarDetails" Content="Details" MinHeight="0" Height="20" Padding="10,0" Margin="0,0,4,0"
+                                FontSize="12" Click="NoticeDetails_Click"/>
+                        <Button x:Name="NoticeBarDismiss" MinHeight="0" Height="20" Width="22" Padding="0" Margin="0" Background="Transparent"
+                                BorderThickness="0" Click="NoticeDismiss_Click"
+                                ToolTip="Hide this notice. The issue stays shown in the badge and on the Hosts File page until it is resolved.">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE711;" FontSize="10" Margin="0" Foreground="{DynamicResource Muted}"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Grid x:Name="ContentHost" Grid.Row="1" Margin="12">
 
                 <!-- ============ Home ============ -->
                 <Grid x:Name="ViewHome">
@@ -371,7 +406,11 @@
                             </DataGrid.Columns>
                         </DataGrid>
                     </Grid>
-                    <TextBlock Grid.Row="2" Text="Why this status" FontWeight="SemiBold" Margin="0,8,0,4"/>
+                    <DockPanel Grid.Row="2" Margin="0,8,0,4">
+                        <TextBlock x:Name="DiscoveryWindows" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}" Margin="12,0,0,0"
+                                   TextTrimming="CharacterEllipsis" MaxWidth="560"/>
+                        <TextBlock Text="Why this status" FontWeight="SemiBold"/>
+                    </DockPanel>
                     <TextBox x:Name="TestDetail" Grid.Row="3" IsReadOnly="True" TextWrapping="Wrap"
                              VerticalScrollBarVisibility="Auto" AcceptsReturn="True" VerticalContentAlignment="Top"/>
                     <Grid Grid.Row="4" Margin="0,8,0,0">
@@ -382,8 +421,10 @@
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="UseBarSelect" Content="Use Selected Address" Margin="0,0,6,0" Click="UseSelectedAddress_Click"
                                     ToolTip="Choose this address for the website. Nothing is written to the hosts file until you apply the profile."/>
-                            <Button x:Name="UseBarBrowser" Content="Open Website in Browser" Margin="0" Click="OpenInBrowser_Click"
+                            <Button x:Name="UseBarBrowser" Content="Open Website in Browser" Margin="0,0,6,0" Click="OpenInBrowser_Click"
                                     ToolTip="For sites that show a browser challenge. The browser uses the mappings currently applied in Windows."/>
+                            <Button x:Name="UseBarRecheck" Content="Recheck Windows" Margin="0" Click="RecheckWebsite_Click"
+                                    ToolTip="Ask Windows which addresses it returns for this website's applied lines. Nothing is changed."/>
                         </StackPanel>
                         <TextBlock x:Name="TestCaveat" Grid.Column="1" Style="{StaticResource MutedText}" Margin="14,0,0,0"
                                    VerticalAlignment="Center" FontSize="11"/>
@@ -521,7 +562,10 @@
                     </Grid.RowDefinitions>
                     <TextBlock x:Name="HostsSummary" TextWrapping="Wrap" Margin="0,0,0,8"/>
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-                        <Button x:Name="HostBarRefresh" Content="Refresh" Margin="0" MinWidth="76" Click="HostsRefresh_Click"/>
+                        <Button x:Name="HostBarRefresh" Content="Refresh" Margin="0,0,6,0" MinWidth="76" Click="HostsRefresh_Click"/>
+                        <Button x:Name="HostBarRecheck" Content="Recheck Windows" Margin="0" Click="RecheckAll_Click"
+                                ToolTip="Ask Windows which addresses it returns for every applied line. Nothing is changed."/>
+                        <TextBlock x:Name="HostsCheckNote" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </StackPanel>
                     <TextBox x:Name="HostsText" Grid.Row="2" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
                              AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
@@ -595,12 +639,18 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Minimize to system tray" FontWeight="SemiBold"/>
-                                            <TextBlock Style="{StaticResource MutedText}" Text="Kiitou hides to the system tray when minimized."/>
-                                        </StackPanel>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="Minimize to system tray" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   ToolTip="Kiitou hides to the system tray when minimized."/>
                                         <CheckBox x:Name="TrayOption" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"
-                                                  Click="TrayOption_Click" ToolTip="Minimize to system tray"/>
+                                                  Click="TrayOption_Click" ToolTip="Kiitou hides to the system tray when minimized."/>
+                                        <TextBlock Grid.Row="1" Text="Watch the hosts file for changes" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   Margin="0,8,0,0" ToolTip="{Binding ToolTip, ElementName=WatchOption}"/>
+                                        <CheckBox x:Name="WatchOption" Grid.Row="1" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"
+                                                  Margin="0,8,0,0" Click="WatchOption_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -777,6 +827,7 @@
                             </Border>
                         </Grid>
                 </Grid>
+            </Grid>
             </Grid>
         </Grid>
 
