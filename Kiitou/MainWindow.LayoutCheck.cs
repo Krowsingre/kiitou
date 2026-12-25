@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Kiitou.Models;
+using Kiitou.Session;
 
 namespace Kiitou;
 
@@ -26,6 +27,10 @@ public partial class MainWindow
 
     public List<string> RunLayoutCheck()
     {
+        // Lay out from a reading of the hosts file, as the window does once it has one.
+        _monitor.RefreshAsync("layout").GetAwaiter().GetResult();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
         var problems = new List<string>();
         foreach (var (id, name) in ViewNames)
         {
@@ -35,9 +40,46 @@ public partial class MainWindow
             UpdateLayout();
             CheckView(name, problems);
         }
+
+        // Again with the notice strip showing its longest message (it is hidden on Settings).
+        _layoutNotice = new HostsNotice("layout",
+            "3 other hosts entries map applied websites to different addresses. Windows may use those addresses.",
+            "Line 214: 203.0.113.250 a-very-long-subdomain-name.media-delivery.example.com", true);
+        foreach (var (id, name) in ViewNames.Where(v => v.Id != Navigation.Settings))
+        {
+            ShowView(id);
+            UpdateLayout();
+            Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            UpdateLayout();
+            if (NoticeStrip.Visibility != Visibility.Visible) problems.Add($"{name}: the notice strip did not show.");
+            CheckView(name + " with the notice strip", problems);
+        }
+        _layoutNotice = null;
+        CheckNoticeStrip(problems);
+
         CheckHeaderAndSettings(problems);
         ShowView(HomeView);
         return problems;
+    }
+
+    /// <summary>The notice strip lines up with the page and keeps the page's gap below it.</summary>
+    private void CheckNoticeStrip(List<string> problems)
+    {
+        _layoutNotice = new HostsNotice("layout", "An applied address was changed outside Kiitou.", "media.example.com now maps to 151.101.65.70", true);
+        ShowView(HomeView);
+        UpdateLayout();
+        Rect strip = BoundsOf(NoticeStrip), content = BoundsOf(ContentHost), header = BoundsOf(HeaderBar);
+        void Expect(string what, double actual, double expected)
+        {
+            if (Math.Abs(actual - expected) > Tolerance)
+                problems.Add($"Spacing: {what} is {actual:0.#}, expected {expected:0.#}.");
+        }
+        Expect("space above the notice strip", strip.Top - header.Bottom, Gap);
+        Expect("space between the notice strip and the page", content.Top - strip.Bottom, Gap);
+        Expect("left edge of the notice strip against the page", strip.Left, content.Left);
+        Expect("right edge of the notice strip against the page", strip.Right, content.Right);
+        _layoutNotice = null;
+        RefreshAll();
     }
 
     private Rect BoundsOf(FrameworkElement element) =>

@@ -51,6 +51,12 @@ public sealed class HostsApplyService
 
     public HostsBackupStore Backups => _backups;
 
+    /// <summary>The hosts file this service reads and changes.</summary>
+    public string HostsPath => _hosts.HostsPath;
+
+    /// <summary>Reads the hosts file only. Safe to call from any thread.</summary>
+    public HostsSnapshot Read() => _hosts.Read();
+
     /// <summary>Reads the hosts file and reports its managed and unmanaged content.</summary>
     public (HostsSnapshot Snapshot, HostsAnalysis Analysis) Inspect()
     {
@@ -60,9 +66,12 @@ public sealed class HostsApplyService
 
     /// <param name="desired">The complete set of mappings Kiitou should manage.</param>
     /// <param name="lastWrittenSha256">Hash recorded after Kiitou's previous write, if any.</param>
-    public HostsApplyPreview Preview(IReadOnlyList<HostsMapping> desired, string? lastWrittenSha256)
+    public HostsApplyPreview Preview(IReadOnlyList<HostsMapping> desired, string? lastWrittenSha256) =>
+        PreviewFrom(_hosts.Read(), desired, lastWrittenSha256);
+
+    /// <summary>The same preview, from a reading already made. Reads nothing.</summary>
+    public static HostsApplyPreview PreviewFrom(HostsSnapshot snapshot, IReadOnlyList<HostsMapping> desired, string? lastWrittenSha256)
     {
-        HostsSnapshot snapshot = _hosts.Read();
         HostsAnalysis analysis = ManagedHostsBlock.Analyze(snapshot.Text);
         string newText = ManagedHostsBlock.Apply(snapshot.Text, desired);
         bool externalEdit = !string.IsNullOrEmpty(lastWrittenSha256) &&

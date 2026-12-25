@@ -1,9 +1,8 @@
 # Phase 2 plan: applied mapping integrity
 
-**Status:** revised proposal for independent audit (revision 2). No production code has been
-written for this phase.
-**Builds on:** Phase 1, branch `phase-1-trustworthy-status`, including its remediation pass
-(commit `e0fe5a5` and later). This plan assumes Phase 1 is merged first.
+**Status:** implemented in Kiitou 0.9.7 (approved by the owner 2026-12-24). Where the build
+differs from this plan, `docs/AMENDMENTS.md` ("Phase 2") says so.
+**Builds on:** Phase 1, merged in Kiitou 0.9.6.
 **Version when delivered:** 0.9.7.
 
 **What changed since revision 1** (after the audit of `00b1b57`):
